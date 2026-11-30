@@ -1,9 +1,9 @@
 {
   "name": "w-recursi",
-  "version": "1.0.37",
+  "version": "1.0.38",
   "main": "dist/w-recursi.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.88"
+    "wsemi": "^1.9.89"
   },
   "devDependencies": {
     "w-package-tools": "^1.1.33"
