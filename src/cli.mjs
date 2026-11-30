@@ -9,6 +9,7 @@ import mapValues from 'lodash-es/mapValues.js'
 import omitBy from 'lodash-es/omitBy.js'
 import round from 'lodash-es/round.js'
 import size from 'lodash-es/size.js'
+import isPathInside from 'wsemi/src/isPathInside.mjs'
 import { parseCli } from './core/cli.mjs'
 import { writeFileAtomic } from './core/jsonl.mjs' //--mode arms --out 之整檔寫入(原子寫)
 
@@ -17,7 +18,7 @@ import { writeFileAtomic } from './core/jsonl.mjs' //--mode arms --out 之整檔
 //  cfg.mjs 之 default 匯出 = createRsi 之設定物件 { root, domain, budget, claims, dream, policyDev, slots, runner, maintenance }
 //  mode:status | explore [--arms --novelty --workers --dry --by --use-arms --reopen] | dream [--accept --rounds] | auto [--arms --novelty --workers --dry --by --accept --no-dream --use-arms --reopen]
 //        | turning [--push] | reclaim [--stale-ms] | rescore | evidence --node <id> [--set k=v,…(cfg.evidenceKeys 有宣告時只收所列之鍵)| --mech|--usability|--btcOK true|false(別名)] --ref <..> [--note <..>] | invalidate --ids a,b --why <..> | init
-//        | arms [--out <檔>](2026-11-07 臂目錄:印可用臂選單含樹上覆蓋, 唯讀;--out 另寫檔)
+//        | arms [--out <檔>](2026-11-07 臂目錄:印可用臂選單含樹上覆蓋, 唯讀;--out 另寫檔;arms 與 proposals 之 --out 不得指向狀態根之 governance 夾 ⇒ exit 2, 2026-11-30)
 //        | proposals [--out <檔>](2026-11-14 治理:印提案帳與收件匣, 唯讀)
 //        | decide --id <提案> --accept | --reject --why <理由> [--by <審定者>] [--arm-id <id> | --name <英數名>] [--layer <層>] [--title <名>] [--desc <說明>] [--selectable true|false] [--realize <kind:名,…>]
 //          (2026-11-14 治理:主控審定;通過之新臂須給 id(或 --name 由引擎配號)與 --realize;修訂以 --title / --desc / --selectable / --layer / --realize 給要改之欄;不合 ⇒ exit 2 且不寫任何檔)
@@ -58,8 +59,26 @@ let cfg = (await import(pathToFileURL(path.resolve(V.config)).href)).default
 //  做夢(無 --accept)不經此守門, 但於維護中(cfg.maintenance)不寫 scores.jsonl(2026-09-29)
 const WRITES = { init: true, rescore: true, explore: !V.dry, dream: !!V.accept, auto: !V.dry, turning: !!V.push, reclaim: true, evidence: true, invalidate: true, arms: false, proposals: !!V.out, decide: true }
 if (WRITES[MODE] && isFunction(cfg.beforeWrite)) { cfg.beforeWrite(`w-recursi cli --mode ${MODE}`) }
+let rsi = createRsi(cfg)
+//寫入使用者所給路徑之模式(--out:arms、proposals):不得指向狀態根之 governance 夾(提案帳正本與擴充檔由治理於鎖內寫;proposals 2026-11-14、arms 2026-11-30):字面路徑與實際路徑(經 junction / 符號連結解析)皆比對
+//  判定先於任何寫入(含下列之狀態根初始化)⇒ 被拒 = 未執行任何動作
+let outFp = V.out ? path.resolve(V.out) : null
+if (outFp) {
+    let realOf = (abs) => { let cur = abs, rest = []; for (;;) { try { return path.join(fs.realpathSync.native(cur), ...rest.slice().reverse()) } catch (e) { let up = path.dirname(cur); if (up === cur) { return abs } rest.push(path.basename(cur)); cur = up } } }
+    //p 為 d 本身或其下任一項(含以 .. 起首之名):以 path.relative 之結果接回 d 後交 wsemi isPathInside(嚴格版)判, 加同一路徑;含 NUL 者代換為佔位字元後依字面判定(isPathInside 對含 NUL 者回 false)
+    //  接回之由:path.relative 把伺服器名為磁碟代號形之 UNC 視同本機磁碟路徑, 本守門照此拒收, 而 isPathInside 對根不同之兩路徑回 false
+    //  opt.path 注入 node 之 path:未給時 wsemi 以 process.getBuiltinModule 取得, 較舊之 Node 取不到而一律回 false(守門失效)
+    let lit = (s) => s.replaceAll('\0', '\x01')
+    let inside = (p, d) => {
+        let rel = path.relative(lit(d), lit(p))
+        return rel === '' || (!path.isAbsolute(rel) && isPathInside(lit(d), path.join(lit(d), rel), { path }))
+    }
+    if (inside(outFp, rsi.paths.governance) || inside(realOf(outFp), realOf(rsi.paths.governance))) { die('--out 不得指向狀態根之 governance 夾(提案帳正本與擴充檔由治理寫入)') }
+}
 //治理之 proposals(唯讀)/ decide(只寫治理檔)不初始化狀態根(2026-11-14:全新之狀態根不因查詢或被拒之審定而建夾)
-let rsi = ['proposals', 'decide'].includes(MODE) ? createRsi(cfg) : createRsi(cfg).init()
+if (!['proposals', 'decide'].includes(MODE)) {
+    rsi.init()
+}
 let bud = { arms: V.arms ?? rsi.budget.arms, novelty: V.novelty ?? rsi.budget.novelty, workers: V.workers ?? rsi.budget.workers, dry: V.dry, by: V.by || `pid${process.pid}`, ...(V['use-arms'] ? { useArms: V['use-arms'], reopen: V.reopen || null } : {}), ...(V['ack-pending'] ? { ackPending: true } : {}) }
 //選臂被拒(explore 於取輪號前拋 RSI_ARMS_REJECTED)、治理待審(RSI_GOVERNANCE_PENDING;2026-11-14)⇒ exit 2(未執行任何動作);其餘錯誤照拋
 let armsGuard = async (fn) => { try { return await fn() } catch (e) { if (e && (e.code === 'RSI_ARMS_REJECTED' || e.code === 'RSI_GOVERNANCE_PENDING')) { die(e.message) } throw e } }
@@ -83,17 +102,13 @@ else if (MODE === 'arms') {
     //臂目錄之選單(唯讀;覆蓋依全部節點(正式分數;store.loadNodes)之 origin.arms ∪ origin.operator)
     let md = rsi.arms.size ? rsi.arms.menu({ coverage: rsi.arms.coverage(rsi.store.loadNodes()) }) : '(cfg.arms.catalog 未給 ⇒ 無臂目錄)'
     console.log(md)
-    if (V.out) { writeFileAtomic(path.resolve(V.out), md); console.log(`已寫 ${path.resolve(V.out)}`) }
+    if (outFp) {
+        writeFileAtomic(outFp, md)
+        console.log(`已寫 ${outFp}`)
+    }
 }
 else if (MODE === 'proposals') {
     //治理之提案帳與收件匣(唯讀;2026-11-14)
-    //--out 不得指向狀態根之 governance 夾(提案帳正本與擴充檔由治理於鎖內寫;2026-11-14):字面路徑與實際路徑(經 junction / 符號連結解析)皆比對
-    let outFp = V.out ? path.resolve(V.out) : null
-    if (outFp) {
-        let realOf = (abs) => { let cur = abs, rest = []; for (;;) { try { return path.join(fs.realpathSync.native(cur), ...rest.slice().reverse()) } catch (e) { let up = path.dirname(cur); if (up === cur) { return abs } rest.push(path.basename(cur)); cur = up } } }
-        let inside = (p, d) => { let rel = path.relative(d, p); return !rel || (!rel.startsWith('..') && !path.isAbsolute(rel)) }
-        if (inside(outFp, rsi.paths.governance) || inside(realOf(outFp), realOf(rsi.paths.governance))) { die('--out 不得指向狀態根之 governance 夾(提案帳正本與擴充檔由治理寫入)') }
-    }
     let md = rsi.governance.render()
     let ib = rsi.governance.inbox()
     console.log(md)

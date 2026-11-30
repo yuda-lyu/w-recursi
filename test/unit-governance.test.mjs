@@ -37,6 +37,8 @@ import { makeTmp, FD_PACK, FD_TEST } from './tools/tmpdir.mjs'
 //  GV16 兩程序同時審定不同之新臂提案(皆以 name 配號、realize 以 {id})⇒ 皆通過、id 不同、落成名各含其 id(第 3 項;事件同步:兩程序皆已在等同一把鎖才放行)
 //  GV17 共用落成名之他臂(基底、未被觸及):停用或改落成名其一 ⇒ 下一次組裝不拋錯(第 1 項之同類;外審 terra 中途所提, 主責實測確認;lenientNamesOf);非共用之名仍嚴格
 //  GV18 預設選臂之落成名因本次審定而登錄與否可能改變 ⇒ 拒(外審 Argon #3);GV19 undefined 之鍵(Argon #5)與 nextArmId 不重複(Argon #7);GV20 中斷後之補記於其後另有審定時仍成功(Argon #6)
+//  GV21 CLI --mode proposals --out 之路徑內判定(REC-22):governance 夾本身與其下任一項(含以 .. 起首之名;字面路徑與經連結解析之實際路徑)⇒ exit 2;在外者放行
+//  GV22 CLI --mode arms --out 套同一道守門(表列同 GV21;未給臂目錄者同守;被拒不初始化全新之狀態根;在外者照常)
 describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之把關、收件匣、CLI', function () {
     this.timeout(180000)
     let t
@@ -709,5 +711,138 @@ describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之�
         let p5 = { accept: true, why: '戊', name: 'uStep', arm: { realize: [{ kind: 'manual', how: '甲' }] } }
         assert.equal(failOnce(() => rsi.governance.decide('P005', p5)).code, 'RSI_GOVERNANCE_PARTIAL')
         assert.throws(() => rsi.governance.decide('P005', { ...p5, arm: { realize: [{ kind: 'manual', how: '乙' }] } }), (e) => e.code === 'RSI_GOVERNANCE_COMMITTED')
+    })
+
+    //寫入使用者所給路徑之模式(proposals / arms 之 --out)之路徑內判定表列案;head = 該模式印出之首段;extra = 模式專屬之追加列
+    let outGuardTable = (mode, head, extra = null) => {
+        let tag = `out-${mode}`
+        let root = path.join(t.dir, tag)
+        let cfgFp = path.join(t.dir, `cfg-${tag}.mjs`)
+        let cfgText = (fdRoot, withArms = true) => `import { makeDomain } from ${JSON.stringify(pathToFileURL(path.join(FD_PACK, 'test', 'tools', 'toy.mjs')).href)}\nimport { CATALOG } from ${JSON.stringify(pathToFileURL(path.join(FD_PACK, 'test', 'tools', 'toyArms.mjs')).href)}\nexport default { root: ${JSON.stringify(fdRoot)}, domain: makeDomain()${withArms ? ', arms: { catalog: CATALOG }' : ''} }\n`
+        fs.writeFileSync(cfgFp, cfgText(root))
+        let rsi = createRsi({ root, domain: makeDomain(), arms: { catalog: CATALOG } }).init()
+        rsi.governance.propose({ round: 0, from: 'dream', items: [NEW] })
+        let gov = path.join(root, 'governance')
+        let ledger = path.join(gov, 'proposals.json')
+        let before = fs.readFileSync(ledger, 'utf8')
+        let sep = path.sep
+        let away = path.join(t.dir, `${tag}-away`)
+        //寫域守門指向無關之夾:放行至寫入者於寫入原語被其拒(正向證據「已通過 --out 守門」;不實際落檔)
+        let cli = (args, writeRoot = '', cfg = cfgFp, pre = []) => spawnSync(process.execPath, [...pre, path.join(FD_PACK, 'src', 'cli.mjs'), '--config', cfg, '--mode', mode, ...args], { encoding: 'utf8', timeout: 30000, windowsHide: true, env: { ...process.env, RSI_WRITE_ROOT: writeRoot } })
+        let rejected = (r) => r.status === 2 && r.stderr.includes('--out 不得指向狀態根之 governance 夾(提案帳正本與擴充檔由治理寫入)(未執行任何動作)') && !r.stdout.includes(head)
+        let passedGuard = (r) => r.status === 1 && r.stderr.includes('寫域守門') && r.stdout.includes(head)
+        let bad = []
+        let check = (name, judge, r) => {
+            if (!judge(r)) {
+                bad.push(`${name}(exit ${r.status})`)
+            }
+        }
+        //夾本身與子項 ⇒ 拒
+        let rowsIn = [
+            ['夾本身', gov],
+            ['夾本身(尾端分隔)', gov + sep],
+            ['夾本身(經 a/..)', `${gov}${sep}a${sep}..`],
+            ['子項:提案帳正本', ledger],
+            ['子項:深層', path.join(gov, 'a', 'b.md')],
+            ['子項:名為 ..foo', `${gov}${sep}..foo`],
+            ['子項:名為 ..foo 之夾下', `${gov}${sep}..foo${sep}x.md`],
+            ['子項:名為 ...', `${gov}${sep}...`],
+            ['子項:名以 .. 起首之副檔名檔', `${gov}${sep}..proposals.md`],
+            ['子項:中段之名以 .. 起首', `${gov}${sep}sub${sep}..foo`],
+            //path.relative 把伺服器名寫成磁碟代號形之 UNC 視同本機磁碟路徑;守門照此拒收(僅字面判定即拒, 不觸及該 UNC)
+            ...(process.platform === 'win32' ? [['子項:UNC 伺服器名寫成磁碟代號形', `${sep}${sep}${ledger}`]] : []),
+        ]
+        for (let [name, out] of rowsIn) {
+            check(name, rejected, cli(['--out', out], away))
+        }
+        //在外 ⇒ 放行至寫入
+        let otherDrive = process.platform === 'win32' ? [...'ZYXWVUTSRQ'].find((d) => d.toLowerCase() !== root[0].toLowerCase() && !fs.existsSync(`${d}:${sep}`)) : null
+        let rowsOut = [
+            ['..(夾之上層)', `${gov}${sep}..`],
+            ['../x', `${gov}${sep}..${sep}x.md`],
+            ['同前綴兄弟 governance-x', `${gov}-x${sep}a.md`],
+            ['同前綴兄弟 governance..', path.join(root, 'governance..', 'a.md')],
+            ['絕對路徑在外', path.join(t.dir, `${tag}-outside.md`)],
+            ...(process.platform === 'win32' ? [['另一磁碟同尾段', `${otherDrive}:${gov.slice(2)}${sep}a.md`]] : []),
+        ]
+        for (let [name, out] of rowsOut) {
+            check(name, passedGuard, cli(['--out', out], away))
+        }
+        if (process.platform === 'win32') {
+            //他機分享之 UNC ⇒ 在外。子行程內擋下對 UNC 之 realpath(不觸及網路;主機名取保留之 .invalid)
+            let noUnc = path.join(t.dir, `${tag}-nounc.mjs`)
+            fs.writeFileSync(noUnc, 'import fs from "fs"\nlet real = fs.realpathSync.native\nfs.realpathSync.native = (p, ...a) => {\n    if (/^[\\\\/]{2}/.test(String(p))) {\n        throw Object.assign(new Error("unc blocked in test"), { code: "ENOENT" })\n    }\n    return real(p, ...a)\n}\n')
+            check('他機分享之 UNC', passedGuard, cli(['--out', `${sep}${sep}nohost.invalid${sep}share${sep}a.md`], away, cfgFp, ['--import', pathToFileURL(noUnc).href]))
+        }
+        if (process.platform === 'win32') {
+            assert.ok(otherDrive, '前提:找得到未使用之磁碟代號')
+            check('Windows 大小寫不同之子項', rejected, cli(['--out', path.join(gov, 'x.md').toUpperCase()], away))
+            check('Windows 大小寫不同之夾本身', rejected, cli(['--out', gov.toUpperCase()], away))
+        }
+        //相對路徑依 cwd(= 本程序之 cwd)解析
+        check('相對路徑指向 ..foo', rejected, cli(['--out', path.relative(process.cwd(), `${gov}${sep}..rel.md`)], away))
+        //含 NUL 之路徑(只能經 --args-file 帶入):指向夾內者以守門之訊息拒;在外者放行而由寫入原語拒(同改前)
+        let argsFp = path.join(t.dir, `${tag}-args.json`)
+        fs.writeFileSync(argsFp, JSON.stringify({ out: `${gov}${sep}a\0b` }))
+        check('含 NUL 之子項', rejected, cli(['--args-file', argsFp], away))
+        fs.writeFileSync(argsFp, JSON.stringify({ out: `${t.dir}${sep}${tag}-nul\0b` }))
+        check('含 NUL 之在外路徑', passedGuard, cli(['--args-file', argsFp], away))
+        //實際路徑之比對(經 junction):別名下以 .. 起首之名亦拒;夾內指向外之連結依字面路徑拒;只拆連結本身
+        let alias = path.join(t.dir, `${tag}-link`)
+        let outLink = path.join(gov, 'outlink')
+        let outDir = path.join(t.dir, `${tag}-outdir`)
+        fs.mkdirSync(outDir)
+        try {
+            fs.symlinkSync(gov, alias, 'junction')
+            fs.symlinkSync(outDir, outLink, 'junction')
+            check('經 junction 別名之子項', rejected, cli(['--out', path.join(alias, 'a.md')], away))
+            check('經 junction 別名之 ..foo', rejected, cli(['--out', `${alias}${sep}..foo.md`], away))
+            check('經 junction 別名之夾本身', rejected, cli(['--out', alias], away))
+            check('夾內指向外之連結(字面在內)', rejected, cli(['--out', path.join(outLink, 'a.md')], away))
+        }
+        finally {
+            for (let l of [alias, outLink]) {
+                fs.rmSync(l, { force: true })
+            }
+        }
+        //../x 與 ..foo 之同名兄弟:未設寫域守門時在外者實際寫出
+        let up = path.join(root, `..${tag}-up.md`)
+        let w = cli(['--out', `${gov}${sep}..${sep}..${tag}-up.md`])
+        check('../..foo(上層之 .. 起首名)實際寫出', (r) => r.status === 0 && fs.existsSync(up) && fs.readFileSync(up, 'utf8').startsWith(head), w)
+        //未設寫域守門:指向提案帳正本與擴充檔仍拒(拒於 --out 守門, 非拒於寫域)
+        check('未設寫域守門:提案帳正本', rejected, cli(['--out', ledger]))
+        check('未設寫域守門:擴充檔', rejected, cli(['--out', path.join(gov, 'extensions.json')]))
+        if (extra) {
+            extra({ tag, gov, ledger, cli, check, rejected, cfgText })
+        }
+        assert.deepStrictEqual(bad, [])
+        assert.equal(fs.readFileSync(ledger, 'utf8'), before, '提案帳正本逐字不變')
+        assert.deepStrictEqual(fs.readdirSync(gov).sort(), ['PROPOSALS.md', 'proposals.json'], 'governance 夾內未多出任何檔')
+        assert.deepStrictEqual(fs.readdirSync(outDir), [], '連結指向處未被寫入')
+    }
+
+    it('GV21 proposals --out 之路徑內判定(表列;wsemi isPathInside + 同一路徑):夾本身與子項(含以 .. 起首之名)⇒ exit 2;上層、同前綴兄弟、他處、另一磁碟 ⇒ 放行至寫入', function () {
+        this.timeout(180000)
+        outGuardTable('proposals', '# 治理:提案帳')
+    })
+
+    it('GV22 arms --out 套同一道守門(表列同 GV21):governance 夾內(含提案帳正本)⇒ exit 2、正本逐字不變、不初始化狀態根;夾外照常寫出', function () {
+        this.timeout(180000)
+        outGuardTable('arms', '# 可用臂選單', ({ tag, gov, ledger, cli, check, rejected, cfgText }) => {
+            //未給臂目錄之設定:同守
+            let cfgNoArms = path.join(t.dir, `cfg-${tag}-noarms.mjs`)
+            fs.writeFileSync(cfgNoArms, cfgText(path.dirname(gov), false))
+            check('未給臂目錄:提案帳正本', (r) => rejected(r) && !r.stdout.includes('無臂目錄'), cli(['--out', ledger], '', cfgNoArms))
+            //全新之狀態根:被拒 ⇒ 未做任何事(不初始化狀態根);放行 ⇒ 照舊初始化狀態根並寫出
+            let fresh = path.join(t.dir, `${tag}-fresh`)
+            let cfgFresh = path.join(t.dir, `cfg-${tag}-fresh.mjs`)
+            fs.writeFileSync(cfgFresh, cfgText(fresh))
+            check('全新狀態根:被拒', rejected, cli(['--out', path.join(fresh, 'governance', 'x.md')], '', cfgFresh))
+            check('全新狀態根:被拒後不建夾', () => !fs.existsSync(fresh), { status: '-' })
+            let menu = path.join(t.dir, `${tag}-menu.md`)
+            let ok = cli(['--out', menu], '', cfgFresh)
+            check('全新狀態根:夾外照常寫出並初始化', (r) => r.status === 0 && r.stdout.includes(`已寫 ${menu}`) && fs.readFileSync(menu, 'utf8').startsWith('# 可用臂選單') && fs.existsSync(path.join(fresh, 'policies', 'current.mjs')), ok)
+            check('未給 --out:照舊印選單', (r) => r.status === 0 && r.stdout.startsWith('# 可用臂選單'), cli([]))
+        })
     })
 })

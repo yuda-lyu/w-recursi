@@ -2,6 +2,7 @@ import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
 import { spawnSync } from 'child_process'
+import { pathToFileURL } from 'url'
 import * as J from '../src/core/jsonl.mjs'
 import { createRsi } from '../src/index.mjs'
 import { makeDomain } from './tools/toy.mjs'
@@ -16,6 +17,9 @@ import { makeTmp, FD_PACK } from './tools/tmpdir.mjs'
 //  WR04 經 junction / 符號連結指出根外 ⇒ 擋(實際路徑之判定)
 //  WR05 引擎之寫者:根外之狀態根 ⇒ explore 於建輪夾之前拋(不建輪夾、不寫樹);乾跑照常;init 之策略檔、生成 / 策略開發請求之文字、升版、clearGenRequest 皆守
 //  WR06 真實呼叫端:w-recursi CLI 於 RSI_WRITE_ROOT 之根外跑 explore ⇒ 非 0 結束且未落輪夾;status / explore --dry(唯讀)不受影響
+//  WR07 根內判定(REC-22)之表列案:.. 起首之名、.. / ../x、根本身、子項、絕對路徑在外、Windows 大小寫與另一磁碟;字面與實際路徑兩道皆嚴格
+//  WR08 根內判定之邊界輸入:根不同之 UNC(伺服器名寫成磁碟代號形)、根下之磁碟代號形段、檔案系統根本身、含 NUL ⇒ 不可寫
+//  WR09 取不到 process.getBuiltinModule 之執行環境:寫域守門與 CLI --out 守門之判定相同(兩處皆以 opt.path 注入 node 之 path)
 describe('core/writeRoot:寫域守門', function () {
     let t, W
     before(async () => { t = makeTmp('writeRoot'); W = await import('../src/core/writeRoot.mjs').catch(() => null) })
@@ -84,6 +88,129 @@ describe('core/writeRoot:寫域守門', function () {
         assert(!fs.existsSync(path.join(outside, 'x.json')))
         try { fs.unlinkSync(link) } catch (e) { fs.rmdirSync(link) } //只拆連結本身(不遞迴、不跟隨)
         assert(!fs.existsSync(link) && fs.existsSync(outside), '只拆連結, 不動目標')
+    })
+
+    it('WR07 根內判定之表列案(根本身不算):以 .. 起首之名在根內;.. / ../x / 根本身 / 絕對路徑在外 / 同前綴兄弟在外;Windows 大小寫與另一磁碟', () => {
+        assert(W, 'core/writeRoot.mjs 須存在')
+        let root = path.join(t.dir, 'r7')
+        let s = path.sep
+        fs.mkdirSync(path.join(root, '..inner'), { recursive: true })
+        let ok = (fp, v = root) => W.writeAllowed(fp, { env: { RSI_WRITE_ROOT: v } })
+        let rows = [
+            ['子項', path.join(root, 'a.json'), root, true],
+            ['深層子項', path.join(root, 'a', 'b', 'c.json'), root, true],
+            ['名為 ..foo 之子項', `${root}${s}..foo`, root, true],
+            ['名為 ..foo 之夾下', `${root}${s}..foo${s}x.json`, root, true],
+            ['名為 ... 之子項', `${root}${s}...`, root, true],
+            ['a/../b 回到根內', `${root}${s}a${s}..${s}b`, root, true],
+            ['..(根之上層)', `${root}${s}..`, root, false],
+            ['../x', `${root}${s}..${s}x.json`, root, false],
+            ['../..foo(上層之 .. 起首名)', `${root}${s}..${s}..foo`, root, false],
+            ['根本身', root, root, false],
+            ['根本身(尾端分隔)', root + s, root, false],
+            ['根本身(a/..)', `${root}${s}a${s}..`, root, false],
+            ['根給尾端分隔時之根本身', root, root + s, false],
+            ['絕對路徑在外', path.join(t.dir, 'r7out', 'x.json'), root, false],
+            ['同前綴兄弟 r7x', `${root}x${s}a.json`, root, false],
+            ['同前綴兄弟 r7..', path.join(t.dir, 'r7..', 'a.json'), root, false],
+            ['檔案系統根之下', path.join(root, 'a.json'), path.parse(root).root, true],
+            ['根之上層(檔案系統根)', path.parse(root).root, root, false],
+        ]
+        if (process.platform === 'win32') {
+            let other = [...'ZYXWVUTSRQ'].find((d) => d.toLowerCase() !== root[0].toLowerCase() && !fs.existsSync(`${d}:${s}`))
+            assert.ok(other, '前提:找得到未使用之磁碟代號')
+            rows.push(
+                ['Windows 大寫目標', path.join(root, 'a.json').toUpperCase(), root.toLowerCase(), true],
+                ['Windows 大寫根本身', root.toUpperCase(), root.toLowerCase(), false],
+                ['另一磁碟同尾段', `${other}:${root.slice(2)}${s}a.json`, root, false],
+                ['另一磁碟之檔不在本磁碟之根下', `${other}:${s}x.json`, path.parse(root).root, false],
+            )
+        }
+        let bad = rows.filter(([, fp, v, want]) => ok(fp, v) !== want).map(([name, , , want]) => `${name} 應 ${want}`)
+        assert.deepStrictEqual(bad, [])
+        //守門之拒與放(assertWriteRoot):固定之 code 與訊息前段
+        let env = { RSI_WRITE_ROOT: root }
+        assert.doesNotThrow(() => W.assertWriteRoot(`${root}${s}..foo`, { env }))
+        let isDenied = (e) => isGuard(e) && e.message.startsWith('寫域守門(RSI_WRITE_ROOT):目標 ')
+        for (let fp of [root, `${root}${s}..`, `${root}${s}..${s}x`]) {
+            assert.throws(() => W.assertWriteRoot(fp, { env }), isDenied, fp)
+        }
+        //寫入原語實寫:名以 .. 起首之子夾可寫
+        let fpOk = path.join(root, '..inner', 'ok.json')
+        withEnv(root, () => J.writeJson(fpOk, { ok: 1 }))
+        assert.deepEqual(JSON.parse(fs.readFileSync(fpOk, 'utf8')), { ok: 1 })
+        //實際路徑之判定亦為嚴格:指向根內 .. 起首子夾之連結可寫;指向根本身之連結(實際路徑 = 根)不作為寫入之目標;只拆連結本身
+        let toInner = path.join(root, 'toInner')
+        let toSelf = path.join(root, 'toSelf')
+        try {
+            fs.symlinkSync(path.join(root, '..inner'), toInner, 'junction')
+            fs.symlinkSync(root, toSelf, 'junction')
+            assert.equal(ok(path.join(toInner, 'x.json')), true, '實際路徑在根內之 ..inner 下')
+            assert.equal(ok(toSelf), false, '實際路徑 = 根本身')
+            assert.equal(ok(path.join(toSelf, 'x.json')), true, '實際路徑為根之子項')
+        }
+        finally {
+            for (let l of [toInner, toSelf]) {
+                fs.rmSync(l, { force: true })
+            }
+        }
+        assert.deepStrictEqual(fs.readdirSync(root).sort(), ['..inner'], '兩連結已拆')
+        assert(fs.existsSync(fpOk), '只拆連結, 不動目標')
+    })
+
+    it('WR08 根內判定之邊界輸入:UNC 之伺服器名寫成磁碟代號形、根下某段恰為磁碟代號形且其下尚有段、檔案系統根本身、含 NUL ⇒ 皆不可寫;一般子項照常', () => {
+        assert(W, 'core/writeRoot.mjs 須存在')
+        let root = path.join(t.dir, 'r8')
+        let s = path.sep
+        let fsRoot = path.parse(root).root
+        let rows = [
+            ['一般子項', path.join(root, 'a.json'), root, true],
+            ['檔案系統根之下', path.join(root, 'a.json'), fsRoot, true],
+            ['檔案系統根本身', fsRoot, fsRoot, false],
+            ['含 NUL 之子項', `${root}${s}a\0b`, root, false],
+        ]
+        if (process.platform === 'win32') {
+            rows.push(
+                //字面判定即拒, 不觸及該 UNC
+                ['UNC 伺服器名寫成磁碟代號形', `${s}${s}${root}${s}a.json`, root, false],
+                ['根下某段恰為磁碟代號形且其下尚有段', `${root}${s}${fsRoot.slice(0, 2)}${s}a.json`, root, false],
+            )
+        }
+        let bad = rows.filter(([, fp, v, want]) => W.writeAllowed(fp, { env: { RSI_WRITE_ROOT: v } }) !== want).map(([name, , , want]) => `${name} 應 ${want}`)
+        assert.deepStrictEqual(bad, [])
+        //不可寫者經守門拋固定之 code 與訊息前段
+        let isDenied = (e) => isGuard(e) && e.message.startsWith('寫域守門(RSI_WRITE_ROOT):目標 ')
+        for (let [name, fp, v, want] of rows) {
+            if (!want) {
+                assert.throws(() => W.assertWriteRoot(fp, { env: { RSI_WRITE_ROOT: v } }), isDenied, name)
+            }
+        }
+    })
+
+    it('WR09 取不到 process.getBuiltinModule 之執行環境(較舊之 Node):寫域守門與 CLI 之 --out 守門判定相同', function () {
+        this.timeout(120000)
+        //於子程序啟動前移除該函數
+        let noBuiltin = 'data:text/javascript,process.getBuiltinModule=undefined'
+        let root = path.join(t.dir, 'r9')
+        let prod = path.join(t.dir, 'r9cli')
+        fs.mkdirSync(root, { recursive: true })
+        let probe = path.join(t.dir, 'r9probe.mjs')
+        let urlW = JSON.stringify(pathToFileURL(path.join(FD_PACK, 'src', 'core', 'writeRoot.mjs')).href)
+        let child = JSON.stringify(path.join(root, 'a.json'))
+        let outer = JSON.stringify(path.join(t.dir, 'x.json'))
+        fs.writeFileSync(probe, `import * as W from ${urlW}\nlet env = { RSI_WRITE_ROOT: ${JSON.stringify(root)} }\nconsole.log(JSON.stringify([typeof process.getBuiltinModule, W.writeAllowed(${child}, { env }), W.writeAllowed(${outer}, { env })]))\n`)
+        let run = (args) => spawnSync(process.execPath, ['--import', noBuiltin, ...args], { encoding: 'utf8', timeout: 30000, windowsHide: true, cwd: FD_PACK, env: { ...process.env, RSI_ROOT: prod, RSI_WRITE_ROOT: '' } })
+        let p = run([probe])
+        assert.deepStrictEqual(JSON.parse(p.stdout || 'null'), ['undefined', true, false], p.stderr)
+        let cli = (...a) => run([path.join(FD_PACK, 'src', 'cli.mjs'), '--config', path.join(FD_PACK, 'test', 'tools', 'toyConfig.mjs'), ...a])
+        let init = cli('--mode', 'init')
+        assert.equal(init.status, 0, init.stderr)
+        let fpIn = path.join(prod, 'governance', '..x.md')
+        let rejected = cli('--mode', 'arms', '--out', fpIn)
+        assert.ok(rejected.status === 2 && rejected.stderr.includes('--out 不得指向狀態根之 governance 夾'), `exit ${rejected.status} ${rejected.stderr}`)
+        let menu = path.join(t.dir, 'r9menu.md')
+        let passed = cli('--mode', 'arms', '--out', menu)
+        assert.ok(passed.status === 0 && fs.existsSync(menu), `exit ${passed.status} ${passed.stderr}`)
     })
 
     it('WR05 引擎之寫者:根外之狀態根 ⇒ explore 於建輪夾前拋(不建輪夾、不寫樹);乾跑照常;init / 請求 / 升版 / 清除標記皆守', async function () {

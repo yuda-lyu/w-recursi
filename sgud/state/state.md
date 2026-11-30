@@ -1,4 +1,4 @@
-# 現況(w-recursi)— 2026-11-16
+# 現況(w-recursi)— 2026-11-30
 
 > 只記現況,不寫過程(過程在 `../exp/`)。接續工作先讀本檔;完成一項功能或結束一輪工作即更新。
 > **路徑基準**:原始碼在 `src/`,下文檔案路徑除已標 `src/`、`test/`、`toolg/` 者外皆相對 `src/`。
@@ -6,7 +6,7 @@
 ## 身分與位置
 
 - 套件名 `w-recursi`:通用遞迴自我改進(RSI)迴圈,領域無關(領域以依賴注入接上)。`package.json` 之 `version` 設 1.0.0(首發版號由發布流程升為 1.0.1);`main` 指 `dist/w-recursi.umd.js`(來源 `src/WRecursi.mjs`,預設匯出 index 之全部 API + `protocol` 一組)。
-- 依賴:`wsemi` ^1.9.61(`src/` 只引用 `wsemi/src/getTrace.mjs`〔2026-11-14,`core/jsonl.mjs` 之觀察回調〕與 `wsemi/src/iseint.mjs`〔2026-11-16,`tree/store.mjs` 之 `maxTransient` 正整數判定;`iseint` 於 1.9.61 之 `node_modules` 實查存在〕;`src/` 所用之 `lodash-es` 由其依賴帶入,故不另宣告);devDependencies:`w-package-tools`(`toolg/`;mocha 隨之安裝)。
+- 依賴:`wsemi` ^1.9.88(`src/` 只引用 `wsemi/src/getTrace.mjs`〔2026-11-14,`core/jsonl.mjs` 之觀察回調〕、`wsemi/src/iseint.mjs`〔2026-11-16,`tree/store.mjs` 之 `maxTransient` 正整數判定〕與 `wsemi/src/isPathInside.mjs`〔2026-11-30,`core/writeRoot.mjs` 之寫域守門與 `cli.mjs` 之 `--out` 守門;REC-22〕;`src/` 所用之 `lodash-es` 由其依賴帶入,故不另宣告);devDependencies:`w-package-tools`(`toolg/`;mocha 隨之安裝)。
 - 被誰用:使用端專案以路徑深層匯入 `w-recursi/src/index.mjs`、`w-recursi/src/protocol.mjs`、`w-recursi/src/search/arms.mjs` 等(套件不設 `exports`;需求出處使用端 Gitea #95),另有大量封存腳本經轉發檔引用 `src/**` 全部檔案;`test/` 隨 npm 包發布(使用端以此夾之 mocha 測試守門),`test/tools/toy.mjs`、`toyArms.mjs` 亦被深層匯入。
 - 發布狀態:最新發布 1.0.9(2026-11-14 01:44,含治理 #138 與原子寫第 429 項;`npm view` 查得);其後之改動(Gitea #144、第 456 項)**尚未提交與發布**,發布與推送由使用者與自動化流程處理。
 - 2026-11-10(使用端 Gitea #127):`eval/runner.mjs` 之 worker `spawn` 補 `windowsHide: true`,`test/` 內起子行程之呼叫同補(REC-20);`runJobs` 介面與其他行為未變。
@@ -27,6 +27,9 @@
 
 | 日期 | 項 | 結果 |
 |---|---|---|
+| 2026-11-30 | wsemi 升 1.9.88,寫域守門改用 `isPathInside`(排程第 737 項收尾;未提交、未發布)後全套(`npm test`,經測試鎖) | 329 通過／0 失敗(50 檔):原 327 + `unit-writeRoot` WR08、WR09(對改前碼修前紅、修後綠);副本建置 dist 之鍵集合同聚合入口、守門行為同 `src` |
+| 2026-11-30 | `arms --out` 套 `proposals --out` 同一道 `governance` 夾守門(排程第 737 項收尾;未提交、未發布)後全套(`npm test`,經測試鎖) | 327 通過／0 失敗(50 檔):原 326 + `unit-governance` GV22(對改前之 `cli.mjs` 修前紅、修後綠) |
+| 2026-11-30 | `proposals --out` 守門改用 wsemi `isPathInside`(排程第 737 項;未提交、未發布)後全套(`npm test`,經測試鎖) | 326 通過／0 失敗(50 檔):原 324 + `unit-governance` GV21、`unit-writeRoot` WR07。GV21 對改前之 `cli.mjs` 修前紅(6 列:名以 `..` 起首之子項),修後綠;`src/` 僅 `cli.mjs` 改(不在 dist 之 import 圖內,`dist/` 無須因此重產) |
 | 2026-11-07 | 整理輪(結構、JSDoc、去識別、編譯、sgud、打包守門)後全套(`npm test`,經測試鎖) | 268 通過／0 失敗／0 待決(47 檔):原 252 項全綠(`unit-protocol` PR03／PR04 因套件形態改變而更新斷言,匯出名快照未動)+ `unit-package` 16 案。`unit-atomic` 壓力案:單檔重跑 5 次 0 敗、全套 4 次中 1 次偶發(未證實根除)。`unit-package` 變異 14 組皆紅、還原後綠 |
 | 2026-11-07 | 打包清單(`npm pack --dry-run --json`) | 178 檔:根 11、`dist/` 2、`docs/` 62、`sgud/` 4、`src/` 32、`test/` 61(`test/tools/` 12);`CLAUDE*.md`、`tmp/`、`test/_tmp/`、`.npmignore` 皆 0 |
 | 2026-11-07 | 安裝後驗收(本地 tarball 裝入全新最小專案) | `typeof createRsi` = function、`CFG_KEYS` 含 `arms`;34 條深層路徑 32 條 `import` 成功、2 條(命令列與子程序入口)解析 + 實檔,`cli.mjs --help` 離開碼 0;兩入口 `withLock` 同一實例;`require('w-recursi')` 鍵集合與型別同聚合入口;包內 `g.mjs` 輸出與檔末相符;包內 `CLAUDE*.md` 為 0 |
@@ -58,6 +61,7 @@
 | 寫域守門、命令列統一解析器、鉤子失敗之結果形 | 落地 | REC-13、14;`unit-writeRoot`、`unit-cli`、`unit-cliArgsFile`、`unit-cliGiven`、`unit-hookResult` |
 | 公開面(兩入口、聚合入口、匯出快照)、發布面、依賴與按需引入、打包清單、JSDoc 覆蓋與範例實跑、去識別、深層路徑穩定 | 落地 | REC-16、18、19;`unit-protocol`、`unit-package` |
 | 起子行程一律 `windowsHide: true`(runner 之 worker 起程;`src/`、`test/`、`toolg/` 全站點盤點守門) | 落地 | REC-20;`unit-runnerSpawnHide` |
+| 路徑內判定:寫域守門與 CLI `--out` 守門皆用 wsemi `isPathInside`(帶 `{ path }`);governance 夾下以 `..` 起首之名亦拒;`arms --out` 與 `proposals --out` 同守,被拒不初始化狀態根;寫域守門另拒檔案系統根本身、含 NUL 等邊界輸入(README〈Breaking changes〉) | 落地(2026-11-30;未發布;`dist/` 待發布流程重產) | REC-22;`unit-governance` GV21、GV22,`unit-writeRoot` WR07 ~ WR09 |
 
 ## 已知缺口與待辦
 

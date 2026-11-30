@@ -1,12 +1,12 @@
 {
   "name": "w-recursi",
-  "version": "1.0.36",
+  "version": "1.0.37",
   "main": "dist/w-recursi.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.87"
+    "wsemi": "^1.9.88"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.32"
+    "w-package-tools": "^1.1.33"
   },
   "scripts": {
     "test": "mocha --no-parallel \"test/*.test.mjs\" --timeout 180000",

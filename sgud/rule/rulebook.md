@@ -91,7 +91,7 @@
 
 ### REC-13 寫域守門(預寫沙箱之防誤寫)
 
-- **規則**:環境變數 `RSI_WRITE_ROOT`(一或多根,以 `path.delimiter` 分隔)有值 ⇒ jsonl 原語與引擎之輪夾 / 報告 / 請求 / 升版 / init 之寫入於根外拋 `ERSI_WRITE_ROOT`(`..` 穿越、同前綴兄弟夾、junction 指出根外皆擋);未設 ⇒ 不檢;槽位 / 鎖之 owner 與 job 暫存不守。領域端直呼 `fs` 之寫者不經本守門,宜先呼叫 `assertWriteRoot`。
+- **規則**:環境變數 `RSI_WRITE_ROOT`(一或多根,以 `path.delimiter` 分隔)有值 ⇒ jsonl 原語與引擎之輪夾 / 報告 / 請求 / 升版 / init 之寫入於根外拋 `ERSI_WRITE_ROOT`(`..` 穿越、同前綴兄弟夾、junction 指出根外皆擋);未設 ⇒ 不檢;槽位 / 鎖之 owner 與 job 暫存不守。領域端直呼 `fs` 之寫者不經本守門,宜先呼叫 `assertWriteRoot`。根內判定(嚴格版:根本身不算)依 REC-22。
 - **測試**:`unit-writeRoot`。
 
 ### REC-14 命令列統一解析器
@@ -116,7 +116,7 @@
 
 ### REC-18 發布面、依賴與去識別(本套件為公開庫)
 
-- **規則**:`package.json` 不設 `exports` / `files` / `type`,`main` 指 dist UMD,scripts 只有 `test` 與 `deploy`;不提供 `.npmignore`(npm 包＝git 版控內容,`sgud/`、`test/`〔含 `test/tools/`〕、`docs/` 隨包,`CLAUDE*.md` 由 `.gitignore` 排除);依賴只宣告 `wsemi`(`lodash-es` 由其依賴帶入,`src/` 一律 `lodash-es/<函數>.js` 單函數路徑,不整包匯入;`src/` 之 wsemi 只引用兩個單檔實作:觀察回調 `wsemi/src/getTrace.mjs`〔2026-11-14〕與 `cfg.frontier.maxTransient` 之正整數判定 `wsemi/src/iseint.mjs`〔2026-11-16,規格〈輸入參數之檢測機制〉不自寫等價判定;其相依 `isenum` / `_numRange` / `_numOpt` / `_const` 皆無裸 import〕,打包進 dist);node 內建模組在 `src/` 一律無前綴,且與 `toolg/gDistRollup.mjs` 之 external / globals 一致;`src/` 每個匯出皆有 JSDoc(說明、`@param`、`@returns`、`@example`),範例實跑;**發布內容(程式、測試、`sgud/`、README、註解)不得出現宿主專案之路徑、檔名、內部輪號、工單編號與業務領域字樣**,需求出處只寫「使用端」與 Gitea 編號。
+- **規則**:`package.json` 不設 `exports` / `files` / `type`,`main` 指 dist UMD,scripts 只有 `test` 與 `deploy`;不提供 `.npmignore`(npm 包＝git 版控內容,`sgud/`、`test/`〔含 `test/tools/`〕、`docs/` 隨包,`CLAUDE*.md` 由 `.gitignore` 排除);依賴只宣告 `wsemi`(`lodash-es` 由其依賴帶入,`src/` 一律 `lodash-es/<函數>.js` 單函數路徑,不整包匯入;`src/` 之 wsemi 只引用三個單檔實作:觀察回調 `wsemi/src/getTrace.mjs`〔2026-11-14〕、`cfg.frontier.maxTransient` 之正整數判定 `wsemi/src/iseint.mjs`〔2026-11-16,規格〈輸入參數之檢測機制〉不自寫等價判定;其相依 `isenum` / `_numRange` / `_numOpt` / `_const` 皆無裸 import〕,與路徑內判定 `wsemi/src/isPathInside.mjs`〔2026-11-30,REC-22;`core/writeRoot.mjs` 與 `cli.mjs` 引用;其相依不匯入 node 內建模組〕,三者打包進 dist);node 內建模組在 `src/` 一律無前綴,且與 `toolg/gDistRollup.mjs` 之 external / globals 一致;`src/` 每個匯出皆有 JSDoc(說明、`@param`、`@returns`、`@example`),範例實跑;**發布內容(程式、測試、`sgud/`、README、註解)不得出現宿主專案之路徑、檔名、內部輪號、工單編號與業務領域字樣**,需求出處只寫「使用端」與 Gitea 編號。
 - **盤點指令**:不手寫式,以守門測試為準——判準與具名例外見 `test/unit-package.test.mjs` 之 `HOST_PATTERNS` / `HOST_EXCEPTIONS`;`git grep -nE "from 'lodash-es'" -- src` 應無輸出。
 - **測試**:`unit-package`(①發布面 ②依賴與按需引入 ③打包清單 ④g.mjs 與 README ⑤JSDoc 覆蓋與範例實跑 ⑥去識別)。
 
@@ -141,6 +141,14 @@
 - **盤點指令**:`git grep -n "rsi\.arms\b" -- src`(引擎各處一律經 `rsi.arms` 取用,不留組裝期之舊參照;`index.mjs` 內除組裝期之 `cfg.arms.use` 預驗一處外不得以區域變數 `arms` 取用);`git grep -nE "writeJson\(paths\.gov|writeFileAtomic\(paths\.gov" -- src`(治理之寫入站點皆在 `makeGovernance` 之 `withLock` 內)。
 - **刻意之取捨(主責判斷)**:停用沿用 `blocked`(不另立 `retired` 狀態);`note` 類留在引擎(主控單一收件匣),預設不計入把關;把關預設關閉;生成請求之底稿不加治理之提示(領域可經 `domain.generationText` 加);README §4 標題列不加 `governance`(標題本非全鍵清單,改標題會變錨點)。
 - **測試**:`unit-governance`(GV01 ~ GV20;GV13 ~ GV17 為 #144 之 ⑪ ~ ⑬,GV16 為兩程序事件同步之同時審定,GV17 為共用落成名,GV18 ~ GV20 為 ⑭);匯出名快照 `unit-protocol`(含 `lenientIdsOf`、`lenientNamesOf`);未用者逐字不變另由既有之 `unit-arms`、`unit-explore`、`unit-auto`、`unit-genRequest`、`unit-genEmbed`(含快照)守,改動時另以改前改後對拍(同一玩具領域跑 auto / explore / 乾跑 / status,狀態根全部檔與輸出遮蔽時間後比對)佐證。
+
+### REC-22 「路徑是否在某夾內」之判定(2026-11-30,排程第 737 項)
+
+- **規則**:不得以字串前綴(相對路徑之 `startsWith('..')`、或「根 + `path.sep`」)自寫路徑內判定;用 wsemi `isPathInside`(嚴格版:基準夾本身為外;兩路徑之根不同者一律外;版本須 ≥ 1.9.88),**一律帶 `{ path }`**(未給時以 `process.getBuiltinModule` 取 `path`,較舊之 Node 取不到而一律回 `false`:准寫清單變全拒、拒收清單變全放)。
+- **兩處之形(2026-11-30)**:①寫域守門 `core/writeRoot.mjs`(嚴格版):`under = (p, root) => isPathInside(root, p, { path })`,字面路徑與實際路徑兩道皆判。其拒收含:根本身(含檔案系統根)、含 NUL、根下某段為磁碟代號形且其下尚有段、伺服器名為磁碟代號形之 UNC、根解析後恰為裝置命名空間前綴(雙反斜線 + `.` + 反斜線)時之其下目標。②`cli.mjs` 之 `--out` 守門(拒收清單;夾本身亦算在內):`rel = path.relative(d, p)`,`rel === '' || (!path.isAbsolute(rel) && isPathInside(d, path.join(d, rel), { path }))`——接回 `d` 再判,使 `path.relative` 視同本機路徑之寫法(伺服器名為磁碟代號形之 UNC)仍拒收;逕寫 `isPathInside(d, p)` 會放行之。含 NUL 之路徑先代換為佔位字元再判(指向夾內者仍以守門之訊息拒);字面路徑與實際路徑(經連結解析)兩道皆判。
+- **寫入使用者所給路徑之模式一律同守(2026-11-30)**:`cli.mjs` 凡把檔寫到命令列所給路徑之模式(現為 `arms`、`proposals` 之 `--out`),皆不得指向狀態根之 `governance` 夾(含該夾本身):拒收 exit 2、固定訊息;守門只寫一處(以解析後之 `outFp` 判),且**先於任何寫入**(含 `rsi.init()` 之狀態根初始化)——`die` 之訊息承諾「未執行任何動作」。新增寫入使用者所給路徑之旗標或模式時,同輪納入此守門與表列案。其餘旗標(`--node`、`--ids`、`--id`)為識別碼,不是寫入路徑。
+- **盤點指令**:`git grep -nE "startsWith\(|path\.relative\(|isAbsolute\(|isPathInside" -- src`;站點全集(2026-11-30):`cli.mjs` 之 `--out` 守門(已套)、`core/writeRoot.mjs` 之 `under`(已套)、`sim/dream.mjs` 之 `path.relative`(只組錯誤訊息,非判定);其餘 `startsWith` 為旗標、檔名或字串之前綴,非路徑內判定。寫入使用者所給路徑之站點:`git grep -nE "writeFileAtomic\(|writeFileSync\(|V\.out" -- src/cli.mjs`(寫入處須只用經守門之 `outFp`)。
+- **測試**:`unit-governance` GV21(`proposals --out` 表列案:夾本身、子項〔含以 `..` 起首之名〕、`..`、`../x`、同前綴兄弟、絕對路徑在外、Windows 大小寫與另一磁碟、相對路徑、含 NUL、經連結、未設寫域守門時之提案帳正本與擴充檔)、GV22(`arms --out` 同一表列案,加未給臂目錄、全新狀態根被拒不初始化 / 放行照常);`unit-writeRoot` WR07(根內判定之表列案)、WR08(邊界輸入)、WR09(取不到 `process.getBuiltinModule` 時兩守門判定相同)、WR03、WR04;`--out` 之 UNC 磁碟代號形列在 GV21、GV22(只以字面判定即拒,不觸及該 UNC);依賴集合 `unit-package` ②。
 
 ## 站點全集與判準之補充
 
