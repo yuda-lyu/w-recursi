@@ -1,4 +1,4 @@
-# 現況(w-recursi)— 2026-11-30
+# 現況(w-recursi)— 2026-12-02
 
 > 只記現況,不寫過程(過程在 `../exp/`)。接續工作先讀本檔;完成一項功能或結束一輪工作即更新。
 > **路徑基準**:原始碼在 `src/`,下文檔案路徑除已標 `src/`、`test/`、`toolg/` 者外皆相對 `src/`。
@@ -27,6 +27,7 @@
 
 | 日期 | 項 | 結果 |
 |---|---|---|
+| 2026-12-02 | `allocateRound` 撞號後跳號之修正(排程第 810 項;未提交、未發布)後全套(`npm test`,經測試鎖) | 333 通過／0 失敗／0 待決(50 檔):原 329 + `unit-roundId` RI06 ~ RI09。RI06、RI07 對改前碼修前紅(試號序列 `[3,5]`、`[3,5,8,12]`,應為 `[3,4]`、`[3,4,5,6]`),修後綠;RI08、RI09 為行為保持(修前後皆綠);變異 6 項(改回 `peekRound + k`、拿掉前次 + 1、拿掉重新探查、prev 不更新、上限 9999、`max` 改 `min`)皆被殺、無變異對照全綠;`unit-concurrency` 連跑 5 次皆綠 |
 | 2026-11-30 | wsemi 升 1.9.88,寫域守門改用 `isPathInside`(排程第 737 項收尾;未提交、未發布)後全套(`npm test`,經測試鎖) | 329 通過／0 失敗(50 檔):原 327 + `unit-writeRoot` WR08、WR09(對改前碼修前紅、修後綠);副本建置 dist 之鍵集合同聚合入口、守門行為同 `src` |
 | 2026-11-30 | `arms --out` 套 `proposals --out` 同一道 `governance` 夾守門(排程第 737 項收尾;未提交、未發布)後全套(`npm test`,經測試鎖) | 327 通過／0 失敗(50 檔):原 326 + `unit-governance` GV22(對改前之 `cli.mjs` 修前紅、修後綠) |
 | 2026-11-30 | `proposals --out` 守門改用 wsemi `isPathInside`(排程第 737 項;未提交、未發布)後全套(`npm test`,經測試鎖) | 326 通過／0 失敗(50 檔):原 324 + `unit-governance` GV21、`unit-writeRoot` WR07。GV21 對改前之 `cli.mjs` 修前紅(6 列:名以 `..` 起首之子項),修後綠;`src/` 僅 `cli.mjs` 改(不在 dist 之 import 圖內,`dist/` 無須因此重產) |
@@ -46,7 +47,7 @@
 |---|---|---|
 | 發現樹(節點 / 前緣 / lore)、鎖、原子寫、認領、前緣結案、拒絕存根 | 落地 | REC-01、02、05、10;`unit-store`、`unit-lock`、`unit-atomic`、`unit-frontierOutcome` |
 | 前緣結案之暫時性失敗(評估器拋 `transient: true` ⇒ 不計 retries、記 `transients`;選配 `frontier.maxTransient`;兩種評估模式一致) | 落地(2026-11-16;未發布) | REC-10、18;`unit-frontierTransient` FT01 ~ FT10 |
-| 身分(規格雜湊、節點 id)、輪夾之名與序、原子取號 | 落地 | REC-03、04;`unit-canonical`、`unit-roundId`、`unit-concurrency` |
+| 身分(規格雜湊、節點 id)、輪夾之名與序、原子取號(撞號後取「重新探查」與「前次 + 1」之大者,不跳號;2026-12-02 第 810 項) | 落地(2026-12-02 修正;未發布) | REC-03、04;`unit-canonical`、`unit-roundId` RI01 ~ RI09、`unit-concurrency` |
 | 全域 worker 槽位(原子建槽、租約、死槽回收、CLI 狀態 / 回收) | 落地 | REC-06;`unit-slots`、`unit-slotsAtomic`、`unit-runnerQueue` |
 | 算子登錄、通用預設策略、策略視圖與靜態檢查、轉折點提取與產生端守門、展開鉤子、臂排除 | 落地 | REC-08、17;`unit-operators`、`unit-policy`、`unit-view`、`unit-turning`、`unit-proposalBlock`、`unit-childBlock`、`unit-excludeArm`、`unit-policyLoad` |
 | 評估器介面(spawn / inProcess)、動態佇列、補槽、工作夾提交與回收、續跑重試 | 落地 | REC-12;`unit-worker`、`unit-runnerQueue`、`unit-runnerCleanup`、`unit-runnerRetry` |

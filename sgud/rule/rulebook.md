@@ -40,9 +40,9 @@
 
 ### REC-04 輪夾之名與序之單一來源;輪號原子取號
 
-- **規則**:輪夾名 = `r` + 輪號(至少 3 位,r000 與 4 位以上前導 0 非正規);`isRoundDir` / `roundNumOf` / `roundNameOf` / `listRoundDirs` 在 `core/paths.mjs`,序依輪號而非字典序(r1000 > r999);`allocateRound` 以 mkdir 非遞迴搶號,撞號 +1 重試。
-- **盤點指令**:`git grep -nE "readdirSync\([^)]*rounds|\\.sort\(\)" -- src/loop`(輪夾列舉不得自行字典序排序)。
-- **測試**:`unit-roundId`(r998 ~ r1001 之序、雙射、`peekRound` 跨 r1000)、`unit-concurrency`(輪號唯一接續)。
+- **規則**:輪夾名 = `r` + 輪號(至少 3 位,r000 與 4 位以上前導 0 非正規);`isRoundDir` / `roundNumOf` / `roundNameOf` / `listRoundDirs` 在 `core/paths.mjs`,序依輪號而非字典序(r1000 > r999);`allocateRound` 以 mkdir 非遞迴搶號,撞號即取下一號重試——**下一號 = `max(重新探查之 peekRound, 前次所試之號 + 1)`**:重新探查之基準已含撞號之結果(他方之輪夾已在 ⇒ 末輪 + 1 已越過該號),不可再加迴圈位移(原式於探查結果上再加迴圈計數 `k`,撞號後重複計入而跳號,2026-12-02 第 810 項);探查看不見之占用(大小寫不分之檔案系統上之 `R003`、他方建後旋即刪)以「前次 + 1」保證每圈前進、不原地重試;嘗試上限 10000 與拋「取不到輪號」不變。
+- **盤點指令**:`git grep -nE "readdirSync\([^)]*rounds|\\.sort\(\)" -- src/loop`(輪夾列舉不得自行字典序排序);`git grep -nE "peekRound\(paths\) \+|\+ k\b" -- src/loop`(取號不得再於重新探查之結果上加迴圈位移;應為 0 處)。同形站點(「重新探查 + 位移」之取號)全集:僅 `src/loop/explore.mjs` `allocateRound` 1 處,已套;`core/slots.mjs`(`acquireSlots` / `takeSlot` 以固定槽號 `0..max-1` 逐一試取,不重新探查、無位移)、`eval/worker.mjs`(佇列依固定序號認領,EEXIST 即換下一筆)、`core/lock.mjs`(`withLock` 對同名鎖夾等候重試,無號可前進)皆不同形,刻意不套。
+- **測試**:`unit-roundId`(r998 ~ r1001 之序、雙射、`peekRound` 跨 r1000;**RI06 ~ RI09 取號撞號**:撞號一次 / 連續撞號取撞號之下一號而不跳號、探查看不見之占用仍每圈前進、全部取不到之拋錯條件不變;他行程之搶號以真實檔案操作模擬)、`unit-concurrency`(輪號唯一接續)。
 
 ### REC-05 認領:鎖內原子檢查占用,衝突後重計畫
 

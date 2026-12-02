@@ -14,6 +14,10 @@ import { makeTmp } from './tools/tmpdir.mjs'
 //  RI03 listRoundDirs:r998 / r999 / r1000 / r1001 與非正規名、他檔 ⇒ [r998, r999, r1000, r1001];夾不存在 ⇒ []
 //  RI04 roundDirs / peekRound / allocateRound / loadSummaries 跨 r1000:依輪號(peek 1002、取號 r1002、摘要 998 → 1001);fdRound 與 roundNameOf 同式
 //  RI05 消費者:連續欠額 debtStreakOf(loadSummaries) 以輪號序之末尾計(字典序之末為 r999 ⇒ 欠額之連續中斷);createRsi 之 summaries() 同序
+//  RI06 ~ RI09 allocateRound 撞號後之取號(第 810 項;原 n = peekRound + k:撞號後他方之輪夾已使 peekRound 前進, 再加 k 即重複計入而跳號):
+//    RI06 撞號一次 ⇒ 取撞號之下一號(不跳號);RI07 連續撞號 ⇒ 每圈只前進 1 而不跳號;
+//    RI08 peekRound 看不見之占用(peek 之視野停滯;真 fs 上如大小寫不分之檔案系統之 R003)⇒ 仍每圈前進、不原地重試(修前亦綠:行為保持);RI09 全部取不到 ⇒ 拋錯條件不變(試 10000 號、各一次)
+//    他行程之搶號以真實檔案操作模擬(於 fdRound 被呼叫之時、即 peekRound 之後 mkdirSync 之前, 真的建同名夾 ⇒ 真的 EEXIST;不令任何查詢謊報)
 describe('core/paths:輪夾之名與數值序', function () {
     let { ROUND_NAME_SRC, isRoundDir, roundNumOf, roundNameOf, listRoundDirs, makePaths } = P
     let t
@@ -78,5 +82,64 @@ describe('core/paths:輪夾之名與數值序', function () {
         let sums = rsi.summaries()
         assert.deepEqual(sums.map((s) => s.round), [998, 999, 1000, 1001])
         assert.equal(debtStreakOf(sums), 3, '末尾 r1001 / r1000 皆欠 ⇒ 2 + 本輪 1;字典序之末為 r999(欠 0)⇒ 1')
+    })
+
+    //包裝 paths(淺複製):記下 allocateRound 試過之輪號(fdRound 之引數);onTry(n, fd, 第幾次試)可於 peekRound 之後、mkdirSync 之前動手腳
+    let tapPaths = (paths, onTry, over = {}) => {
+        let tried = []
+        let P2 = { ...paths, ...over, fdRound: (n) => { let fd = (over.fdRound || paths.fdRound)(n); tried.push(n); onTry(n, fd, tried.length); return fd } }
+        return { P2, tried }
+    }
+    let dirNames = (paths) => fs.readdirSync(paths.rounds).sort()
+
+    it('RI06 allocateRound 撞號一次:取撞號之下一號,不跳號(他方於 peek 後搶得同號 ⇒ 取其後一號而非 +2)', () => {
+        let paths = mkRounds(path.join(t.dir, 'race1'), [['r001'], ['r002']])
+        let raced = 0
+        let { P2, tried } = tapPaths(paths, (n, fd, i) => { if (i === 1) { fs.mkdirSync(fd); raced++ } })
+        let a = allocateRound(P2)
+        assert.equal(raced, 1, '競爭確實發生一次(他方真的建了 r003 ⇒ 本方 mkdir 真的 EEXIST)')
+        assert.deepEqual(tried, [3, 4], '第一次試 r003(撞號)、第二次試 r004(撞號之下一號;原 peek + k 取 r005)')
+        assert.equal(a.round, 4)
+        assert.equal(path.basename(a.fd), 'r004')
+        assert.deepEqual(dirNames(paths), ['r001', 'r002', 'r003', 'r004'], '輪夾連續無洞')
+        assert.equal(peekRound(paths), 5)
+    })
+    it('RI07 allocateRound 連續撞號:每圈只前進 1(他方連搶 3 號 ⇒ 取第 4 號之後一號,不跳號)', () => {
+        let paths = mkRounds(path.join(t.dir, 'race3'), [['r001'], ['r002']])
+        let raced = 0
+        let { P2, tried } = tapPaths(paths, (n, fd, i) => { if (i <= 3) { fs.mkdirSync(fd); raced++ } })
+        let a = allocateRound(P2)
+        assert.equal(raced, 3)
+        assert.deepEqual(tried, [3, 4, 5, 6], '依序 r003 / r004 / r005(皆被搶)、r006 取得')
+        assert.equal(a.round, 6)
+        assert.deepEqual(dirNames(paths), ['r001', 'r002', 'r003', 'r004', 'r005', 'r006'])
+        //取到之後續取:仍接續
+        assert.equal(allocateRound(paths).round, 7)
+    })
+    it('RI08 peekRound 看不見之占用(peek 視野停滯,如大小寫不分之檔案系統上之 R003):仍每圈前進 1,不原地重試', () => {
+        let real = mkRounds(path.join(t.dir, 'blind'), [['r001'], ['r002']])
+        fs.writeFileSync(path.join(real.rounds, 'r003'), 'x') //同名之檔:mkdir ⇒ EEXIST(真 fs 上 peekRound 照列同名檔;此處以另一視野夾使 peek 看不見)
+        fs.writeFileSync(path.join(real.rounds, 'r004'), 'x')
+        //peek 之視野:另一夾(只有 r001 / r002)⇒ peekRound 永遠回 3(模擬 peek 不列之占用,如大小寫不分之檔案系統上之 R003);fdRound 仍指向 real
+        let view = path.join(t.dir, 'blind_view')
+        for (let d of ['r001', 'r002']) { fs.mkdirSync(path.join(view, d), { recursive: true }) }
+        let { P2, tried } = tapPaths(real, () => {}, { rounds: view })
+        assert.equal(peekRound(P2), 3, '前提:peek 看不見 r003 / r004 之占用')
+        let a = allocateRound(P2)
+        assert.deepEqual(tried, [3, 4, 5], '每圈 +1:r003(撞)→ r004(撞)→ r005(得)')
+        assert.equal(a.round, 5)
+        assert.equal(fs.statSync(path.join(real.rounds, 'r003')).isFile(), true, '被占之同名檔未動')
+        assert.equal(fs.statSync(path.join(real.rounds, 'r005')).isDirectory(), true)
+    })
+    it('RI09 allocateRound 全部取不到:拋「取不到輪號」,試 10000 號各一次(拋錯條件不變)', () => {
+        let paths = mkRounds(path.join(t.dir, 'allbusy'), [['r001'], ['r002']])
+        let busy = paths.fdRound(1) //既存之夾 ⇒ 每次 mkdir 皆 EEXIST
+        let { P2, tried } = tapPaths(paths, () => {}, { fdRound: () => busy })
+        let msg = null
+        try { allocateRound(P2) } catch (e) { msg = e.message }
+        assert.equal(msg, 'allocateRound: 取不到輪號')
+        assert.equal(tried.length, 10000)
+        assert.equal(new Set(tried).size, 10000, '各試一個不同之號(不原地重試)')
+        assert(tried.every((n, i) => i === 0 || n === tried[i - 1] + 1), '每圈 +1')
     })
 })
