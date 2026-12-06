@@ -116,7 +116,7 @@
 
 ### REC-18 發布面、依賴與去識別(本套件為公開庫)
 
-- **規則**:`package.json` 不設 `exports` / `files` / `type`,`main` 指 dist UMD,scripts 只有 `test` 與 `deploy`;不提供 `.npmignore`(npm 包＝git 版控內容,`sgud/`、`test/`〔含 `test/tools/`〕、`docs/` 隨包,`CLAUDE*.md` 由 `.gitignore` 排除);依賴只宣告 `wsemi`(`lodash-es` 由其依賴帶入,`src/` 一律 `lodash-es/<函數>.js` 單函數路徑,不整包匯入;`src/` 之 wsemi 只引用三個單檔實作:觀察回調 `wsemi/src/getTrace.mjs`〔2026-11-14〕、`cfg.frontier.maxTransient` 之正整數判定 `wsemi/src/iseint.mjs`〔2026-11-16,規格〈輸入參數之檢測機制〉不自寫等價判定;其相依 `isenum` / `_numRange` / `_numOpt` / `_const` 皆無裸 import〕,與路徑內判定 `wsemi/src/isPathInside.mjs`〔2026-11-30,REC-22;`core/writeRoot.mjs` 與 `cli.mjs` 引用;其相依不匯入 node 內建模組〕,三者打包進 dist);node 內建模組在 `src/` 一律無前綴,且與 `toolg/gDistRollup.mjs` 之 external / globals 一致;`src/` 每個匯出皆有 JSDoc(說明、`@param`、`@returns`、`@example`),範例實跑;**發布內容(程式、測試、`sgud/`、README、註解)不得出現宿主專案之路徑、檔名、內部輪號、工單編號與業務領域字樣**,需求出處只寫「使用端」與 Gitea 編號。
+- **規則**:`package.json` 不設 `exports` / `files` / `type`,`main` 指 dist UMD,scripts 只有 `test` 與 `deploy`;不提供 `.npmignore`(npm 包＝git 版控內容,`sgud/`、`test/`〔含 `test/tools/`〕、`docs/` 隨包,`CLAUDE*.md` 由 `.gitignore` 排除);依賴只宣告 `wsemi`(`lodash-es` 由其依賴帶入,`src/` 一律 `lodash-es/<函數>.js` 單函數路徑,不整包匯入;`src/` 之 wsemi 只引用六個單檔實作(2026-12-07 由三個增為六個,REC-23):觀察回調 `wsemi/src/getTrace.mjs`〔2026-11-14〕、`cfg.frontier.maxTransient` 之正整數判定 `wsemi/src/iseint.mjs`〔2026-11-16,規格〈輸入參數之檢測機制〉不自寫等價判定;其相依 `isenum` / `_numRange` / `_numOpt` / `_const` 皆無裸 import〕,與路徑內判定 `wsemi/src/isPathInside.mjs`〔2026-11-30,REC-22;`core/writeRoot.mjs` 與 `cli.mjs` 引用;其相依不匯入 node 內建模組〕,與 2026-12-07 新增之 `wsemi/src/isPidAlive.mjs`〔`core/proc.mjs` 之行程存活判定;其相依僅 `iseint` 與 `_execKillKit`,後者無 import〕、`wsemi/src/isenum.mjs`〔有效數字判定,`iseint` 之相依,本已在圖內〕、`wsemi/src/isPlainObj.mjs`〔`core/cli.mjs` 之 `--args-file` 內容判定〕,六者打包進 dist;改前後之 import 圖檔數與盤點方式見 `toolg/gDistRollup.mjs` 之註解:2026-12-07 於 wsemi 1.9.104 重盤共 338 檔〔本套件 30、`node_modules` 308〕,node 內建模組 7 個,皆出自本套件);node 內建模組在 `src/` 一律無前綴,且與 `toolg/gDistRollup.mjs` 之 external / globals 一致;`src/` 每個匯出皆有 JSDoc(說明、`@param`、`@returns`、`@example`),範例實跑;**發布內容(程式、測試、`sgud/`、README、註解)不得出現宿主專案之路徑、檔名、內部輪號、工單編號與業務領域字樣**,需求出處只寫「使用端」與 Gitea 編號。
 - **盤點指令**:不手寫式,以守門測試為準——判準與具名例外見 `test/unit-package.test.mjs` 之 `HOST_PATTERNS` / `HOST_EXCEPTIONS`;`git grep -nE "from 'lodash-es'" -- src` 應無輸出。
 - **測試**:`unit-package`(①發布面 ②依賴與按需引入 ③打包清單 ④g.mjs 與 README ⑤JSDoc 覆蓋與範例實跑 ⑥去識別)。
 
@@ -149,6 +149,27 @@
 - **寫入使用者所給路徑之模式一律同守(2026-11-30)**:`cli.mjs` 凡把檔寫到命令列所給路徑之模式(現為 `arms`、`proposals` 之 `--out`),皆不得指向狀態根之 `governance` 夾(含該夾本身):拒收 exit 2、固定訊息;守門只寫一處(以解析後之 `outFp` 判),且**先於任何寫入**(含 `rsi.init()` 之狀態根初始化)——`die` 之訊息承諾「未執行任何動作」。新增寫入使用者所給路徑之旗標或模式時,同輪納入此守門與表列案。其餘旗標(`--node`、`--ids`、`--id`)為識別碼,不是寫入路徑。
 - **盤點指令**:`git grep -nE "startsWith\(|path\.relative\(|isAbsolute\(|isPathInside" -- src`;站點全集(2026-11-30):`cli.mjs` 之 `--out` 守門(已套)、`core/writeRoot.mjs` 之 `under`(已套)、`sim/dream.mjs` 之 `path.relative`(只組錯誤訊息,非判定);其餘 `startsWith` 為旗標、檔名或字串之前綴,非路徑內判定。寫入使用者所給路徑之站點:`git grep -nE "writeFileAtomic\(|writeFileSync\(|V\.out" -- src/cli.mjs`(寫入處須只用經守門之 `outFp`)。
 - **測試**:`unit-governance` GV21(`proposals --out` 表列案:夾本身、子項〔含以 `..` 起首之名〕、`..`、`../x`、同前綴兄弟、絕對路徑在外、Windows 大小寫與另一磁碟、相對路徑、含 NUL、經連結、未設寫域守門時之提案帳正本與擴充檔)、GV22(`arms --out` 同一表列案,加未給臂目錄、全新狀態根被拒不初始化 / 放行照常);`unit-writeRoot` WR07(根內判定之表列案)、WR08(邊界輸入)、WR09(取不到 `process.getBuiltinModule` 時兩守門判定相同)、WR03、WR04;`--out` 之 UNC 磁碟代號形列在 GV21、GV22(只以字面判定即拒,不觸及該 UNC);依賴集合 `unit-package` ②。
+
+### REC-23 數值與時限輸入一律先判為有效數字,行程存活判定用 wsemi `isPidAlive`(2026-12-07,排程第 951 項⑤)
+
+- **規則**:凡把使用者、設定或命令列給的值當數字用(時限、間隔、天數、毫秒、整數旗標、行程號)者,不得以 `Number(x)`、`parseInt`、`Number.isFinite(Number(x))` 或 `x > 0` 之寫法直接收(它們把 `''`、`false`、`null`、`[]`、`'0x10'`、`true`、`Infinity` 轉成 0、1 或放行);改用 wsemi `isenum`(有效數字:有限數,或十進位數字字串;拒 `''`、布林、`Infinity`、`'0x10'`、包裝物件、BigInt、下溢),整數另用 `iseint`(安全整數),並**用轉換後之數字**(規格〈輸入參數之檢測機制〉K3、K4、K6、K7、N2)。無效時之處置各依鍵之既有契約,不另創:選配鍵 ⇒ 視為未給(預設值);硬性時限(`deadlineAt`)⇒ 拋錯(訊息不回顯所給之值,K9);命令列旗標 ⇒ 拋 `CliError`(沿用各型別既有之「(收到 <值>)」附註:值為操作者當場鍵入、非機密,各型別一致;是否改為不回顯〔K9〕為待裁示,見狀態之已知缺口)。行程是否存活一律 `wsemi/src/isPidAlive.mjs`(`core/proc.mjs` 之 `pidAlive` 為其薄包裝,公開匯出名不變):無效 pid 回 `false` 且不探測,ESRCH 為已死,其餘錯誤(含 EPERM)為存活。
+- **站點全集與處置(2026-12-07,自 `src/` 盤點)**:
+
+| 站點 | 原寫法(缺陷) | 現況 |
+|---|---|---|
+| `core/cli.mjs` 之 `int` | 以正規式後 `Number()`,超出安全整數者被收下為捨入後之數 | `iseint`:超出 ±9007199254740991 ⇒ 拒(exit 2) |
+| `core/cli.mjs` 之 `num` | `Number.isFinite(Number(raw))`,`0x10`、`0b11`、`0o7`、下溢被收 | `isenum` |
+| `core/cli.mjs` 之 `--args-file` | 內容非物件(陣列、`null`)時以鍵走訪靜默通過 | `isPlainObj` 否 ⇒ 拋 `CliError` |
+| `loop/auto.mjs` 之 `deadlineAt` | `Number()`:`''`、`false` ⇒ 0、`true` ⇒ 1,判為已逾時而略過做夢 | 給了而非有效數字 ⇒ 探索前拋錯(硬性時限,維持原有之拋錯通道);`undefined` / `null` 視為未給(同改前);有效數字而超出 `Date` 之表示範圍(`-1e20`)⇒ 略過紀錄之 `deadlineAt` 為 `null`,不於探索後拋 `RangeError`(外審所指之既有缺陷) |
+| `loop/auto.mjs` 之 `cfg.dream.minIntervalMs` | `Infinity`、`true` 被收 | 無效 ⇒ 0(僅正值才經同批互斥與間隔判定;0 與負數等價於每輪做夢) |
+| `loop/generation.mjs` 之心跳 `ms` | `Math.max(1000, Number(ms))`:`Infinity`、逾 2147483647 者交給 `setInterval` 使其每毫秒觸發 | `{ use: 'timer', gt: 0 }`,無效 ⇒ 預設 60000,下限 1000 不變 |
+| `eval/runner.mjs` 之 `reclaimDays` | `true` ⇒ 1 天、`null`、`''`、`'abc'` ⇒ 不回收 | `isenum`,無效 ⇒ 預設 7 天;`0`、負數 ⇒ 不回收(文件化) |
+| `core/jsonl.mjs` 之 `retryMs` | 數字字串被忽略 | `isenum({ use: 'nonnegative' })` |
+| `core/proc.mjs` 之 `pidAlive` | 自寫 `process.kill(pid, 0)`:負數、十六進位字串等照樣探測;僅 EPERM 視為存活 | `isPidAlive` |
+
+  刻意不動:`writeFileAtomic` 之有界重試(事件名、錯誤碼 `ERSI_ATOMIC_RENAME` 與時限語意與 wsemi 之原子寫不同)、`readJsonl` / `readJson` 與 `--args-file` 之 `JSON.parse`(保留失敗型式與解析位置)、`--set k=v` 之值正則(刻意只收一般十進位)、`writeRoot` 之 `typeof` 判定、`canonical` 之正規化 JSON 與雜湊(凍結契約)、`domainContract` 之型別名、`sleepSync`(僅本套件內重複)、`new Date().toISOString()`(檔案格式契約)、領域分數之 `isNumber`(是否可為 NaN 屬領域);鎖與槽位之目錄鎖不屬本規則(另案)。
+- **盤點指令**:`git grep -nE "Number\(|parseInt\(|parseFloat\(|isFinite\(" -- src`(逐筆核對:輸入來源為使用者或設定者須先經 `isenum` / `iseint`;內部計算結果、時間差、索引、已驗之值不在此限);`git grep -nE "process\.kill\(" -- src`(只應出現在 `core/proc.mjs`〔經 wsemi〕、`core/lock.mjs`、`core/slots.mjs` 之發信號處,不得再有自寫之存活判定)。
+- **測試**:`unit-numInput`(NI01 ~ NI10:命令列 `int` / `num`、`--args-file` 內容、`pidAlive` 之語意〔直接呼叫;各呼叫站點之行為由 `unit-lock`、`unit-slots` 等既有測試覆蓋〕、`deadlineAt`〔含超出 `Date` 範圍之 NI05y 與略過紀錄字樣之 NI05z〕、心跳之 `setInterval` 延遲、`reclaimDays`〔含預設 7 日之邊界夾〕、`minIntervalMs`〔含他方持有互斥租約時僅正值被擋〕、`retryMs`〔NI09c 以假單調時鐘量嘗試次數〕,每項皆含合法值之行為不變對照;共 40 案);依賴集合 `unit-package` ②(wsemi 單檔六個)。
 
 ## 站點全集與判準之補充
 

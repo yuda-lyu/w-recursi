@@ -6,6 +6,7 @@ import isFunction from 'lodash-es/isFunction.js'
 import orderBy from 'lodash-es/orderBy.js'
 import range from 'lodash-es/range.js'
 import sortBy from 'lodash-es/sortBy.js'
+import isenum from 'wsemi/src/isenum.mjs'
 import { acquireSlots, tryAcquireSlots, releaseSlots } from '../core/slots.mjs'
 import { sha, canonicalJson } from '../core/canonical.mjs'
 import { withLock } from '../core/lock.mjs'
@@ -127,7 +128,7 @@ let isTransient = (e) => { try { return !!e && e.transient === true } catch (err
 //      同 tag 併行:各次呼叫於夾內留進行中標記 `.active_<pid>_<亂碼>`(建立與撤除皆在 tag 鎖內);他方標記之 pid 存活 ⇒ 不刪, 由最後 commit 者清
 //      例外離開 ⇒ 撤本次之標記、夾保留;程序被殺 ⇒ 標記殘留, 其 pid 已死 ⇒ 他方視同無人
 //    opt.logDir(可省):刪夾前把 w*.log(含「抽驗不符」一類之警示)附加到 <logDir>/<tag>.log —— 清夾不使證據消失
-//    opt.reclaimDays(keepDir false 時生效, 預設 7;0 / 負 ⇒ 不回收):本程序首次於該 jobs 夾派工時, 以 reclaimJobDirs 回收逾期未動之 tag 夾
+//    opt.reclaimDays(keepDir false 時生效, 預設 7;有效數字〔數字或十進位數字字串〕依其值, 0 / 負 ⇒ 不回收, 非有效數字 ⇒ 預設):本程序首次於該 jobs 夾派工時, 以 reclaimJobDirs 回收逾期未動之 tag 夾
 //    commit() 回 { removed, why, log? }(重複呼叫回同一結果;keepDir 為 true 或 inProcess ⇒ { removed: false, why: 'keepDir' / 'inProcess' })
 /**
  * 平行評估:mode "spawn"(每 worker 一個 node 子程序,總數受全域槽位限制;待辦 job 依 costOf 由大到小寫成單一佇列,worker 以 mkdir 原子認領下一個;起跑槽位不足者運行中補槽加開;同 tag 續跑只重算未完成者)或 "inProcess"(同程序 promise pool,測試與輕量評估器用)。keepDir 為 false 時由回傳之 commit() 於結果持久化後才刪工作夾
@@ -170,7 +171,8 @@ export let runJobs = async (jobs, opt = {}) => {
     let tagLock = tagLockOf(fdJobs, O.tag)
     let marker = clean ? `.active_${process.pid}_${Math.random().toString(36).slice(2, 10)}` : null
     if (clean) {
-        let days = O.reclaimDays === undefined ? 7 : Number(O.reclaimDays)
+        //排程第 951 項(K3 / K4):有效數字(數字或十進位數字字串;0 與負數 = 不回收,為文件所載之關閉方式,故不設下界)用轉換值;其餘(true、null、空字串、Infinity、0x5…)改用預設 7
+        let days = isenum(O.reclaimDays) ? Number(O.reclaimDays) : 7
         let k = path.resolve(fdJobs)
         if (days > 0 && !reclaimedOnce.has(k)) { reclaimedOnce.add(k); try { reclaimJobDirs(fdJobs, { days, logDir: O.logDir || null, exclude: [fd] }) } catch (e) {} }
         tagLock(() => { fs.mkdirSync(fd, { recursive: true }); fs.writeFileSync(path.join(fd, marker), new Date().toISOString()) })

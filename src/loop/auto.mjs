@@ -3,6 +3,7 @@ import path from 'path'
 import get from 'lodash-es/get.js'
 import isFunction from 'lodash-es/isFunction.js'
 import round from 'lodash-es/round.js'
+import isenum from 'wsemi/src/isenum.mjs'
 import { loadSummaries } from './explore.mjs'
 import { policyDevCheck } from './policyDev.mjs'
 import { reportOf } from './report.mjs'
@@ -24,7 +25,7 @@ import { assertWriteRoot } from '../core/writeRoot.mjs'
 //    ⇒ minIntervalMs > 0 時, 做夢前以槽位租約 policies/.mtx_dream(max 1;沿用 core/slots 之 pid / ISO / token 持有者列、半寫寬限、死者回收)登記「進行中」:
 //       取不到 ⇒ 他 session 正在做 ⇒ 略過「同批進行中」;取得後再讀一次末列(他方可能剛做完)⇒ 間隔不足即略過「同批已做」;finally 釋放
 //    opt.accept(明示之升版請求)與 minIntervalMs 0(每輪做夢)不經互斥(舊行為)
-//  輪之截止點(2026-10-09;截止點與預留之單一來源在領域端):opt.deadlineAt(毫秒;**未給 ⇒ 行為逐位同改前**)
+//  輪之截止點(2026-10-09;截止點與預留之單一來源在領域端):opt.deadlineAt(毫秒;**未給 ⇒ 行為逐位同改前**;給了須為有效數字〔數字或十進位數字字串〕,否則探索前拋錯;undefined 與 null 視為未給;有效數字而超出 Date 之表示範圍者,dreamSkip.deadlineAt 為 null)
 //    做夢開工前判(在「--no-dream / 同批已做 / 同批進行中」之後 —— 本輪本不做夢者不記為延期;取得做夢互斥且重判間隔之後):
 //      opt.mayStart('dream') ⇒ { ok, why, needMs?, leftMs? }(呼叫端注入「現在 + 做夢之預留 ≤ 截止點」之判讀);未注入 ⇒ 引擎之預設判 = 截止點未過(預留 0)
 //      不可 ⇒ 不做夢, dreamSkip = { why: DEADLINE_WHY, detail, at, deadlineAt, needSec?, leftSec? }(報告之做夢節照現形:「略過:輪截止點」);opt.accept 亦受之(截止點為時間之硬限)
@@ -44,17 +45,21 @@ export const DEADLINE_WHY = '輪截止點'
 //opt ⇒ 做夢之截止點判讀(未給 deadlineAt ⇒ null)
 let deadlineGateOf = (opt) => {
     if (opt.deadlineAt === undefined || opt.deadlineAt === null) { return null }
+    //排程第 951 項(規格 N2 / K4 / K9):給了而非有效數字(數字或十進位數字字串;'' / true / '0x10' / 包裝物件 / 陣列 / BigInt 皆非)⇒ 探索之前拋錯,
+    //  不視為未給(截止點為時間之硬限,靜默取消即做夢可能越過截止點)、亦不當有效(原 '' 成 0 ⇒ 早已過期而做夢略過);判為有效者其後用轉換值;訊息不回顯其值
+    if (!isenum(opt.deadlineAt)) { throw new Error('auto:opt.deadlineAt 須為毫秒之數(有效數字:數字或十進位數字字串)') }
     let at = Number(opt.deadlineAt)
-    if (!Number.isFinite(at)) { throw new Error(`auto:opt.deadlineAt 須為毫秒之數(收到 ${JSON.stringify(opt.deadlineAt)})`) }
     return { at, gate: (stage) => { let g = isFunction(opt.mayStart) ? (opt.mayStart(stage) || {}) : { ok: Date.now() <= at, why: '截止點已過' }; return { ...g, ok: g.ok !== false } } }
 }
-let deadlineSkipOf = (g, at) => ({ why: DEADLINE_WHY, detail: g.why || '截止點已過', at: new Date().toISOString(), deadlineAt: new Date(at).toISOString(), ...(Number.isFinite(g.needMs) ? { needSec: Math.round(g.needMs / 1000) } : {}), ...(Number.isFinite(g.leftMs) ? { leftSec: Math.round(g.leftMs / 1000) } : {}) })
+//毫秒 ⇒ ISO 時間;超出 Date 之表示範圍(±8.64e15,如 -1e20)者 toISOString 會拋 RangeError ⇒ 回 null(截止點為有效數字但不成時間點;原於輪之中途拋錯)
+let isoOf = (ms) => { let d = new Date(ms); return Number.isNaN(d.getTime()) ? null : d.toISOString() }
+let deadlineSkipOf = (g, at) => ({ why: DEADLINE_WHY, detail: g.why || '截止點已過', at: new Date().toISOString(), deadlineAt: isoOf(at), ...(Number.isFinite(g.needMs) ? { needSec: Math.round(g.needMs / 1000) } : {}), ...(Number.isFinite(g.leftMs) ? { leftSec: Math.round(g.leftMs / 1000) } : {}) })
 /**
  * 每輪標準動作工廠(createRsi 以之組 rsi.auto):探索 → 做夢快照(寫 scores.jsonl;可設 dream.everyRound = false 或 minIntervalMs 交由獨立排程)→ 領域鉤子(afterRound;失敗 ⇒ hook.failed)→ 策略開發觸發判定 → 報告。接受新策略(dream --accept)刻意不在此(單一寫者步驟,由策略開發代理另行執行)。opt.deadlineAt(毫秒)給出時,做夢開工前判截止點
  *
  * @param {Object} rsi 輸入實例
  * @returns {Function} 回傳 async (opt) => { ...explore 之結果, dream, dreamSkip, hook, policyDev, stagesSec };opt: explore 之 opt + { accept, noDream, deadlineAt, mayStart }
- * @throws {Error} opt.deadlineAt 非有限數時於探索前拋出
+ * @throws {Error} opt.deadlineAt 給了而非有效數字(數字或十進位數字字串)時於探索前拋出
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -87,7 +92,8 @@ export let makeAuto = (rsi) => async (opt = {}) => {
     let d = null, dreamSkip = null
     let dcfg = get(rsi.cfg, 'dream', {}) || {}
     let every = dcfg.everyRound !== false && !opt.noDream
-    let minMs = Number(dcfg.minIntervalMs) || 0
+    //排程第 951 項(K3 / K4):有效數字(數字或十進位數字字串)用轉換值;其餘(Infinity、布林、空字串、0x10…)視為 0 = 每輪做夢(原 Infinity ⇒ 做夢永遠略過)
+    let minMs = isenum(dcfg.minIntervalMs) ? Number(dcfg.minIntervalMs) : 0
     let last = every && minMs > 0 && !opt.accept ? lastDreamAt(paths) : null
     let gapMs = last ? Date.now() - Date.parse(last) : NaN
     let tDream = Date.now()

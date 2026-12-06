@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import getTrace from 'wsemi/src/getTrace.mjs'
+import isenum from 'wsemi/src/isenum.mjs'
 import { assertWriteRoot } from './writeRoot.mjs'
 
 
@@ -30,7 +31,7 @@ let waitOf = (i) => Math.max(1, Math.round(Math.min(50, 1 + i * 2) * (0.5 + Math
  *
  * @param {String} fp 輸入目標檔
  * @param {String|Buffer} data 輸入內容
- * @param {Object} [opt={}] 輸入選項 { retryMs:Number(改名重試之總時限毫秒,非負數;預設 15000,非預期之值改用預設;於每次改名失敗後判定,未到即等待〔不越過時限〕並必再試一次 ⇒ 總耗時可略超過時限:一次等待、一次改名與回調之時間), onTrace:Function(觀察回調,同步呼叫、拋錯忽略) }
+ * @param {Object} [opt={}] 輸入選項 { retryMs:Number(改名重試之總時限毫秒,非負有效數字〔數字或十進位數字字串,用轉換後之值〕;預設 15000,非預期之值〔負數、Infinity、布林、空字串、0x10 等〕改用預設;於每次改名失敗後判定,未到即等待〔不越過時限〕並必再試一次 ⇒ 總耗時可略超過時限:一次等待、一次改名與回調之時間), onTrace:Function(觀察回調,同步呼叫、拋錯忽略) }
  * @returns {undefined} 無回傳
  * @throws {Error} 目標不在允許之寫入根下(code ERSI_WRITE_ROOT)、改名重試用盡(code ERSI_ATOMIC_RENAME;目標檔不變)、寫暫存檔失敗或非暫時性之 rename 失敗(原錯)時拋出;暫存檔刪不掉時錯誤另帶 tmpLeft
  * @example
@@ -50,7 +51,8 @@ export let writeFileAtomic = (fp, data, opt = {}) => {
     assertWriteRoot(fp, { what: 'writeFileAtomic' })
     let trace = getTrace(opt)
     let rm = opt && opt.retryMs
-    let retryMs = typeof rm === 'number' && Number.isFinite(rm) && rm >= 0 ? rm : RETRY_MS
+    //K3 / K4(排程第 951 項):非負有效數字(數字或十進位數字字串)才採用,且用轉換後之值;其餘(負數、Infinity、布林、空字串…)改用預設
+    let retryMs = isenum(rm, { use: 'nonnegative' }) ? Number(rm) : RETRY_MS
     let tmp = path.join(path.dirname(fp), `.${path.basename(fp)}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`)
     //拋錯前之暫存檔清理(盡力:有界重試;仍刪不掉 ⇒ 錯誤之 tmpLeft 列其路徑, 不靜默)
     let fail = (e) => { if (!rmTmp(tmp)) { e.tmpLeft = tmp } return e }

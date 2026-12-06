@@ -5,7 +5,8 @@
 //   .gitignore 列 CLAUDE*.md、不排除 sgud / src / dist / test/tools);根目錄範本檔齊備;LICENSE 為 MIT 且署名同作者
 // ② 依賴對帳:src/ 實際 import 之 npm 套件僅 lodash-es(單函數路徑;由 wsemi 之依賴帶入,package.json 只宣告 wsemi);toolg/ 只用 w-package-tools;
 //   node 內建模組一律無 node: 前綴,且與 toolg/gDistRollup.mjs 之 external / globals 清單一致
-//   (wsemi 之引用限 getTrace〔觀察回調〕、iseint〔cfg.frontier.maxTransient 之正整數判定〕與 isPathInside〔cli --out 守門與寫域守門之路徑內判定〕三個單一實作)
+//   (wsemi 之引用限 getTrace〔觀察回調〕、iseint〔cfg.frontier.maxTransient 與命令列 int 之整數判定〕、isPathInside〔cli --out 守門與寫域守門之路徑內判定〕、
+//    isPidAlive〔行程存活判定〕、isenum〔數值與時限輸入之有效數字判定〕與 isPlainObj〔--args-file 內容之一般物件判定〕六個單一實作;排程第 951 項)
 // ③ npm 打包清單(npm pack --dry-run):含 sgud/ 四份索引、test/tools/ 全部檔、聚合入口、README、LICENSE、package.json;不含 CLAUDE*.md、tmp、test/_tmp、node_modules
 // ④ 範例 g.mjs 離線可直接執行(不連網),輸出與檔末 // => 逐行相符,README 之 Example 含 g.mjs 全文
 // ⑤ JSDoc:src/ 每個匯出皆有 JSDoc;函式另有 @param(有參數者)、@returns(class 除外)、@example;全部 @example 實跑,輸出與 // => 逐行相符
@@ -143,17 +144,16 @@ describe('unit-package', function() {
     })
 
     describe('② 依賴對帳與按需引入', () => {
-        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 getTrace、iseint、isPathInside);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
+        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 getTrace、iseint、isPathInside、isPidAlive、isenum、isPlainObj);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
             let bare = bareOf(srcFiles())
             let pkgs = new Set([...bare.keys()].filter((s) => !isBuiltin(s)).map(pkgNameOf))
             //2026-11-14:wsemi 只用觀察回調之單一實作 wsemi/src/getTrace.mjs(計時器相關函數之制式;core/jsonl 之 writeFileAtomic)
             //2026-11-16(使用端 Gitea #157):cfg.frontier.maxTransient 之正整數判定用 wsemi 共用函數 iseint(規格〈輸入參數之檢測機制〉§7.1:個數 = N2 正整數,不自寫 Number.isInteger 類之判定)
             //cli 之 --out 守門與 core/writeRoot 寫域守門之路徑內判定用 wsemi 共用函數 isPathInside(REC-22),不自寫前綴比對
-            assert.deepStrictEqual([...pkgs].sort(), ['lodash-es', 'wsemi'], 'src/ 只應引用 lodash-es 與 wsemi(getTrace、iseint、isPathInside)')
-            assert.deepStrictEqual([...bare.keys()].filter((s) => pkgNameOf(s) === 'wsemi').sort(), ['wsemi/src/getTrace.mjs', 'wsemi/src/isPathInside.mjs', 'wsemi/src/iseint.mjs'], 'wsemi 只引用 getTrace、iseint 與 isPathInside')
-            assert.doesNotThrow(() => import.meta.resolve('wsemi/src/getTrace.mjs'))
-            assert.doesNotThrow(() => import.meta.resolve('wsemi/src/iseint.mjs'))
-            assert.doesNotThrow(() => import.meta.resolve('wsemi/src/isPathInside.mjs'))
+            //2026-12-07(排程第 951 項):行程存活判定用 wsemi isPidAlive、數值與時限輸入之有效數字判定用 isenum、--args-file 內容之一般物件判定用 isPlainObj(規格 O1),不自寫等價判定;REC-23
+            assert.deepStrictEqual([...pkgs].sort(), ['lodash-es', 'wsemi'], 'src/ 只應引用 lodash-es 與 wsemi(getTrace、iseint、isPathInside、isPidAlive、isenum、isPlainObj)')
+            assert.deepStrictEqual([...bare.keys()].filter((s) => pkgNameOf(s) === 'wsemi').sort(), ['wsemi/src/getTrace.mjs', 'wsemi/src/isPathInside.mjs', 'wsemi/src/isPidAlive.mjs', 'wsemi/src/isPlainObj.mjs', 'wsemi/src/iseint.mjs', 'wsemi/src/isenum.mjs'], 'wsemi 只引用 getTrace、iseint、isPathInside、isPidAlive、isenum 與 isPlainObj')
+            for (let f of ['getTrace', 'iseint', 'isPathInside', 'isPidAlive', 'isenum', 'isPlainObj']) { assert.doesNotThrow(() => import.meta.resolve(`wsemi/src/${f}.mjs`), f) }
             let wsemi = JSON.parse(read('node_modules/wsemi/package.json'))
             assert.ok(wsemi.dependencies && wsemi.dependencies['lodash-es'], '前提:wsemi 之依賴含 lodash-es(package.json 因此不另宣告)')
             assert.deepStrictEqual(Object.keys(pkg.dependencies), ['wsemi'])
