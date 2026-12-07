@@ -8,8 +8,123 @@ A general-purpose, domain-agnostic recursive self-improvement (RSI) loop: a disc
 [![npm download](https://img.shields.io/npm/dm/w-recursi.svg)](https://npmjs.org/package/w-recursi)
 [![jsdelivr download](https://img.shields.io/jsdelivr/npm/hm/w-recursi.svg)](https://www.jsdelivr.com/package/npm/w-recursi)
 
-## Documentation
-To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-recursi/global.html).
+## 定位
+領域無關之遞迴自我改進(RSI)搜尋迴圈引擎
+
+## 何時用 / 不適用
+- 適用:長時間之「提案、評估、入樹」搜尋,含去重、紀錄與重放
+- 適用:多個 session 或 agent 共用同一狀態根併行搜尋
+- 適用:評估昂貴時,於既有搜尋樹上重放比較探索策略(`dream`)
+- 不適用:純數值函數求極值,請用 `w-optimization`
+- 不適用:呼叫 AI CLI 或 LLM(本套件不做),請用 `w-dispatch-ai`
+- 不適用:瀏覽器環境(僅 Node.js)
+
+## API 一覽
+<!-- wpt:api:start files=index.mjs,protocol.mjs -->
+
+| 名稱 | 參數 | 說明 |
+| --- | --- | --- |
+| checkCfg | [cfg] | cfg 檢查(純函式;createRsi 據以警告或拋錯):未知頂層鍵、有 cfg.dream 而未設 targetLadder 之提示、evidenceKeys 型別、cfg.arms 與 cfg.governance 之形(fatal) |
+| createRsi | cfg | 通用 RSI(遞迴自我改進)迴圈之組裝,三層六角色:資料層(樹:節點、前緣、lore)、搜尋層(算子 + 策略)、評估層(領域評估器 + 判讀 score)、模擬層(做夢:策略在樹上重放 + 單調接受)、控制層(explore、auto、status)、併行層(鎖、認領、原子輪號、全域槽位);領域一律以依賴注入接上。 |
+| checkDomain | [domain] | 檢查領域介面:必填、型別、未知鍵(null 與 undefined 視為未給) |
+| aliasShortOfDomain | domain | 領域鉤子 domain.aliasShortOf 之包裝:未給鉤子 ⇒ 恆 null(不計);鉤子拋錯 ⇒ 視同 null(只影響計數與報告,不影響流程) |
+| tryAcquireSlots | dir, [opt] | 不等待之試取:掃至多兩輪(死槽於第一輪被回收後第二輪可取),取到幾個算幾個(可能 0 個) |
+| slotsStatus | dir, [opt] | 逐槽狀態(不存在之槽不列);stale 只供顯示(持有逾 staleMs),存活者不因此判死 |
+| reclaimDeadSlots | dir, [opt] | 回收已死(持有者行程不在)之槽:移走 → 核對 owner 未變 → 刪;另掃除名內 pid 已死之輔助夾;只動死槽,不以 rm 手刪(手刪會誤刪活槽) |
+| makeArms | [o] | 臂目錄工廠(臂 = 探索之「可選方向」之一級概念;目錄為資料,由 createRsi({ arms }) 注入):目錄不合即拋(組裝期)。實例提供 validate / get / list / pick(選臂:封鎖、不可選、done 未附重啟理由、衝突、依賴缺 ⇒ 拒)/ restrict(本輪只用所選臂之算子與載體)/ compose(多臂依序施用產子規格)/ coverage(每臂之節點數、階 ≥ 1、階 ≥ 4)/ menu(選單 markdown) |
+| validateCatalog | catalog, [opt] | 目錄之檢查(純函式):形、未知鍵、id 唯一與格式、title、status、selectable、blocked 須附 blockedBy、layer 在層表、realize 至少一項且各項之 kind 與必填欄、grid / used 形、origin 為物件、requires / conflicts 指向存在之臂;opt 給了合法名清單才核對 realize 之名(lenient 所列之臂,以及落成之名為寬鬆之名〔lenient 之臂於本目錄所落成之名 ∪ lenientNames〕之臂,未登錄者:可選者降為警告並列於 unregistered,本就不可選者不警告) |
+| checkArmsCfg | ac | cfg.arms 之形檢查(純函式;createRsi 據以拋錯):須為物件、無未知鍵、use 為臂 id 陣列、defaults 與 known 為物件 |
+| catalogArmsOf | catalog | 取目錄之臂陣列(目錄可為臂陣列或 { arms, layers? });其他形回 [] |
+| selectableOf | a | 臂預設之可選性:明設 selectable 者從之,否則非 blocked 即可選 |
+| unusedOf | a | 未用之格點(grid − used;值以 isEqual 比)⇒ 待探索空間 |
+| featureOf | a, spec | 規格是否含某臂之特徵(覆蓋之第二口徑;純函式):fragment ⇒ spec.mechs 含之;spec 路徑 ⇒ 有值且非 false / null;generative ⇒ kind 為 operator 且 module 同;branches、books、params.pools 內之子規格遞迴 |
+| makeGovernance | rsi | 治理工廠(createRsi 以之組 rsi.governance):提案帳、審定、擴充、起跑之把關、收件匣。寫入皆於 governance 鎖內;通過之臂目錄變更先以「基底 + 新擴充」試建目錄(結構檢查與 cfg.arms.use 之核對),不合 ⇒ 拋錯且不寫任何檔;提案帳存在而損壞 ⇒ propose / decide / list 拋錯(不以新帳覆寫)。 |
+| checkGovernanceCfg | gc | cfg.governance 之形檢查(純函式;createRsi 據以拋錯):須為物件、無未知鍵、requireReview 為布林、maxPendingRounds 為非負整數、gateKinds 為類別陣列;各鍵為 undefined 或 null 時取預設 |
+| checkProposals | items | 提案之檢查(純函式):須為陣列;每筆之 kind 在值域、mechanism 非空(機制之中性描述;revise = 修訂後之定義;retire = 停用之理由;note = 事項之內容)、new / layer / note 須附 title、revise / retire 須附 arm(既有臂之 id)、其餘字串欄須為字串、sources 須為字串陣列 |
+| applyArmExtensions | catalog, ext | 把擴充套到目錄上(純函式;不改入參):擴充 = { layers:[{ id, title }], arms:[{ op:"add", arm:{…} } \| { op:"revise", id, patch:{…} } \| { op:"retire", id, why }] },依序套用;各筆之 origin(出處)寫入該臂之 origin 欄(修訂記於 origin.revised、停用記於 origin.retired)。新臂之 n 接全目錄之最大序號、status 未給為 proposed;修訂之 patch 中值為 null 之鍵 = 刪除該鍵(必填欄 title / status / realize 與有層表時之 layer 不得刪;刪後之目錄仍須合格,如 blocked 之臂之 blockedBy 由結構檢查擋);停用者改為 blocked、不可選並留在目錄。擴充為空 ⇒ 原樣回傳目錄;結構不合(層或臂重複、層不存在、基底無層表而新增層、要改之臂不存在、修訂之欄不可改或未知、刪除必填欄、op 不明)⇒ 拋錯 |
+| readArmExtensions | paths | 讀狀態根之擴充檔(&lt;root>/governance/extensions.json):不存在 ⇒ null;存在而非 JSON 或形不合(須為 { layers?:[], arms?:[] })⇒ 拋錯(靜默略過會使已審定之臂無聲消失) |
+| lenientIdsOf | ext | 擴充之臂中,落成名(realize)之登錄與否可能隨擴充而變者之 id(供 makeArms / validateCatalog 之 lenient):add 之臂、retire 之臂、patch 含 realize / selectable / status(含以 null 刪除)之 revise 之臂 —— 由「可選臂」推導算子之領域,停用或改變可選與否後之下一次組裝即不再登錄其算子(2026-11-14,Gitea #144);只改其他欄之修訂不列入,基底之落成名仍嚴格 |
+| lenientNamesOf | ext, catalog | 擴充所觸及之臂(lenientIdsOf)之落成名(realize 之 op / mech / module / name 等字串欄),取自基底目錄之該臂與擴充項(add 之 arm.realize、revise 之 patch.realize)——供 makeArms / validateCatalog 之 lenientNames:由目錄推導登錄者,這些名之登錄與否隨審定而變(停用或改落成名後不再登錄),共用其名之他臂(含基底未被觸及者)亦不因之使組裝拋錯(2026-11-14,Gitea #144);套用後之目錄內 lenient 之臂之名由 validateCatalog 自行加入 |
+| effectiveCatalogOf | paths, catalog | 讀狀態根之擴充並套到基底目錄上(供使用端於組裝領域之前取得「生效之目錄」—— 如由目錄推導算子與載體者);有擴充時另做不對登錄表之結構檢查(validateCatalog),不合即拋;無擴充檔 ⇒ 原樣回傳基底 |
+| nextArmId | catalog, layer, name | 新臂之 id:層代號 + 全目錄之下一個序號(至少 2 位)+ 底線 + 英數名;與目錄內既有之 id 相同者序號再遞增(2026-11-14 外審 Argon #7:與明給之 arm.id 混用時曾配出既有之 id) |
+| nextLayerId | catalog | 新層之代號:尚未使用之下一個大寫字母 |
+| renderProposals | ledger | 提案帳之渲染(markdown;純函式):待審在前(依編號)、已審定在後(依編號新者在前) |
+| isRoundDir | s | 是否為某輪(≥ 1)之正規輪夾名;同一輪只有一個名(r52、r0052、r000、R052 皆否) |
+| roundNumOf | s | 輪夾名轉輪號;非正規輪夾名回 null |
+| roundNameOf | n | 輪號轉輪夾名(至少 3 位,左補 0;與 isRoundDir 互逆) |
+| listRoundDirs | fd | 列出夾下之輪夾名,依輪號升冪(字典序於 r1000 起會錯:r1000 &lt; r998);夾不存在回 [] |
+| slotAuxOf | dir | 列出輔助夾(建槽暫存 s{i}.tmp-、釋放 .rel-、回收 .dead-;名內 pid = 建立者),供顯示與殘留掃除;不計入占用 |
+| hookFailureOf | e | 領域鉤子(domain.hooks.afterRound)拋錯時之結果形:{ failed: true, errors, lines };auto 之 hook 欄、輪次報告之該節與領域之尾段續跑共用 |
+| assertWriteRoot | fp, [opt] | 寫域守門:不可寫 ⇒ 拋錯(須在寫入之前呼叫;不建檔、不留暫存);錯誤帶 code ERSI_WRITE_ROOT、target、roots |
+| writeRootsOf | [env] | 取允許之寫入根(絕對路徑);未設或只有空白 ⇒ null |
+| specHash | spec | 規格雜湊:sha(canonicalJson(spec));同規格(不論鍵序)得同一雜湊,為樹中去重之依據 |
+| nodeIdOf | spec, [envHash] | 節點 id:規格 + 環境雜湊(由領域決定,如引擎碼雜湊、資料版本);同規格同環境 ⇒ 同 id,同規格不同環境 ⇒ 不同節點 |
+| canonicalJson | spec | 規格正規化後之 JSON 字串:物件鍵遞迴排序、陣列保序;同一規格不論鍵序皆得同一字串(specHash 與節點 id 之凍結契約) |
+| sha | s, [n] | 字串之 sha1 十六進位摘要(取前 n 碼) |
+| nowIso |  | 現在時刻之 ISO 字串(UTC,毫秒;持有者列與標記檔皆以此格式寫入) |
+| withLock | fn, opt | 跨程序寫入鎖(mkdir 原子;同機多 session 與多程序皆可用):逾時拋錯、持有者已死或久持即回收、釋放只刪自己之鎖;同步阻塞,只包「讀 → 改 → 整檔重寫」之短臨界區。 |
+| acquireSlots | dir, [opt] | 取槽(跨 session 之計數信號量,目錄 rename 之原子性):取 want 個,至少 minWant 個才回,否則等到 timeoutMs 並拋錯;持有者存活即不回收,持有者已死者取槽時自動回收 |
+| releaseSlots | handles | 釋放槽位:只刪自己的槽(owner token 相符;無 token 之舊 handle 以 pid 比對),先移走再刪 |
+| slotsInUse | dir, [opt] | 占用中之槽數(持有者存活者;夾不存在 ⇒ 0) |
+| pidAlive | pid | 行程是否存活(wsemi isPidAlive:探測成功 ⇒ 存活;ESRCH ⇒ 已死;EPERM〔存在但無權限〕與其他任何錯誤 ⇒ 存活;pid 須為 1 ~ 2147483647 之整數〔或其十進位數字字串〕,無效者回 false 且不探測) |
+| makeStore | o | 發現樹之儲存(多 session 併行安全:所有「讀 → 改 → 整檔重寫」皆在跨程序鎖內):nodes/{id}.json.gz 完整節點、index.jsonl 每節點一行摘要、frontier.jsonl 提出但未執行之候選、lore.jsonl 方向性經驗(只追加) |
+| makeNode | o, domain | 節點之組裝:由評估結果(raw)組 executed 節點;分數由領域之 score(raw, node) 判讀(可重算,不重跑評估) |
+| rescore | node, domain | 重算分數(評估器判讀層改版時用;不重跑評估);無 raw 或領域無 score 時節點不變 |
+| aliasMapOf | nodes, [opt] | 行為別名:executed 且非錨點之節點中,指紋(領域之 fingerprint(raw, node))與「較早節點」相同者 → Map(aliasId → canonicalId);先後依輪次、createdAt、id(確定性);指紋不可得(null)⇒ 不判(保守) |
+| makeRegistry | [o] | 算子登錄(參數型;免 LLM):parent spec → 候選子 spec;驗證(validateSpec)、去重(specHash)、對照臂(controls)、排序(familyRank、op.rank) |
+| makeView | store, [domain] | 策略視圖工廠:取全樹視圖(別名以全樹判定,即使只取 ids 子集) |
+| policyViewOfNode | node, aliasOf, [domain] | 策略視圖(遮蔽):探索策略與策略開發代理只看得到這個;領域以 mask(score, node) 決定哪些數值不給看,maskNode(view, node) 再做節點層之遮蔽或附加 |
+| omitMask | paths | 遮蔽輔助:依路徑清單 omit(深路徑),回傳可直接當 domain.mask 之函數 |
+| checkPolicySource | src, [forbidden] | 策略碼靜態檢查:原文命中任一禁用式即列入回傳(預設禁用式 + 領域追加) |
+| simulate | policyFn, nodes, env, [opt] | 夢境模擬器:在樹上重放一支探索策略,不呼叫模型、不跑評估。策略每輪提出要展開之子 spec;若已是樹中「已執行」節點,揭露其已存分數並記真實成本;樹裡沒有者記 unknown(扣預設成本、不揭露)。J = 品質項(揭露節點之最高 S,有行為格時為各格〔階梯 ≥ targetLadder 之節點〕最高 S 之和)− λ·cost/1000 + μ·利用率。時間切分(startRound)只以該輪以前之節點為起始可見;策略只看策略視圖(遮蔽) |
+| evaluatePolicy | policyFn, nodes, env, [opt] | 策略之整體評分:全樣本 + 時間切分(各歷史輪為起點)+ 回溯測(階梯 ≥ targetLadder 且非別名者為目標);別名表一次求得(或取 opt.aliasMap),全樣本與各切分共用;留出分數 = 各切分 J 之均值(無切分時為全樣本 J) |
+| accept | cur, cand, [opt] | 單調接受規則:候選須於留出(時間切分)優於當前達 margin,且全樣本不劣於當前之 floor(預設 90%);另須滿足探索保底(globalShort = 0)與結構保底(structuralShort = 0) |
+| aliasMapOfNodes | nodes, env | 別名表:executed 且有 score 之節點交 env.aliasOf 求得(與 simulate 之 all、evaluatePolicy 之回溯目標同一集合);無 env.aliasOf ⇒ 空 Map |
+| runJobs | jobs, [opt] | 平行評估:mode "spawn"(每 worker 一個 node 子程序,總數受全域槽位限制;待辦 job 依 costOf 由大到小寫成單一佇列,worker 以 mkdir 原子認領下一個;起跑槽位不足者運行中補槽加開;同 tag 續跑只重算未完成者)或 "inProcess"(同程序 promise pool,測試與輕量評估器用)。keepDir 為 false 時由回傳之 commit() 於結果持久化後才刪工作夾 |
+| reclaimJobDirs | fdJobs, [opt] | 回收舊 tag 夾(可單獨呼叫,如維護窗清理舊佈局):fdJobs 下「含 runner 產物、最新 mtime 距今 ≥ days 日、無存活進行中標記」之子夾 ⇒ (logDir 有給則先歸檔日誌)刪除;不動非目錄、名稱以 . 或 _ 開頭者、不含 runner 產物者、exclude 所列之夾;單夾失敗不拋 |
+| jobKey | job, [defaultProtocol] | job 鍵(續跑與讀回之比對依據):id + 規格 + 有效協定(job 自帶者優先,否則本次預設協定) |
+| allocateRound | paths | 輪次目錄之原子取號(mkdir 非遞迴,撞號即取下一號重試;下一號 = max(重新探查之現存末輪 + 1, 前次所試之號 + 1) ⇒ 每圈前進而不跳號):多 session 同時起跑不會共用同一輪;受寫域守門約束 |
+| roundDirs | paths | 列出狀態根下之輪夾名(依輪號升冪) |
+| peekRound | paths | 下一輪之輪號(末輪 + 1;無輪夾 ⇒ 1;不建夾) |
+| loadSummaries | paths | 讀各輪之 summary.json(依輪序;無 summary 之輪略過) |
+| loadPolicyFile | fp, [forbidden] | 載入策略檔:靜態檢查(套件預設 + 領域 forbidden;範圍 = 本檔 + 其相對匯入閉包)通過才 import(帶亂碼參數避開模組快取) |
+| policySourcesOf | fp, [opt] | 策略檔及其相對匯入閉包:自 fp 起沿相對匯入逐檔收集(廣度優先,去重防環),供靜態檢查涵蓋轉匯出目標(如 current.mjs → ./v2.mjs) |
+| policyDevCheck | rsi, fdRound, sums, [opt] | 策略開發觸發:連續兩輪無階梯 ≥ 1 之新節點,或距上次策略改版 ≥ minRounds 輪 ⇒ 寫 POLICY_DEV_REQUEST.md(領域可以 domain.policyDevText 改寫);全域單一請求(policies/.dev_request.json 存在且未逾時 ⇒ 不重複);此處只判定並寫請求,不派工 |
+| lastChangeAtOf | text | changelog 之末次改版時刻(純函式):自末列往前,取第一個「列首(`- ` 之後)為完整 ISO 時刻」之列之 ISO;列首無 ISO 之列(手寫之日期列、備註)略過;全無 ⇒ null |
+| makePaths | root, [opt] | 狀態根目錄之落點(單一來源):root/tree、root/rounds、root/policies、root/tmp;並附 ensure()(建夾)與 fdRound(輪號) |
+| extractTurning | nodes, [opt] | 轉折點提取:由樹自己推導新臂,不靠人定軸。把「已走過之路徑上,分數發生轉折之處」轉成三類新規格:① 搬移(某算子施於父使 S 提升 ≥ minGain ⇒ 對其他高分父施同一算子同一參數)、② 外推(父 → 子為單一數值路徑之改變且子更好 ⇒ 同方向再走一步)、③ 交叉(兩高分節點相對最近共同祖先之差異落在不同路徑 ⇒ 合併)。產物為前緣 arm 條目;負向轉折另回 avoid |
+| specDiff | a, b | 規格之葉層差異(路徑以 a.b.0.c 表示;陣列視為整體) |
+| applyDiff | spec, diffs | 把差異施於規格(深拷貝後;to 為 undefined 者刪除該路徑) |
+| noveltyDebtOf | plan, budget, [frontierHashes], [items] | 新區域額度之欠額:「得」= 新區域項 + 展開項中取自前緣提案者(全域取樣臂不計);冷啟動(樹中尚無可展開父)是播種,不算欠額 |
+| generationCheck | rsi, fdRound, [o] | 欠額觸發生成:新區域額度填不滿 ⇒ 寫 rounds/rNNN/GENERATION_REQUEST.md 與全域標記(policies/.gen_request.json;全域只留一份,policies 鎖內);他 session 已有有效標記 ⇒ 早退(不寫新請求,但連續欠額照計並更新標記之 debt / streak);失效標記 ⇒ 接手。無欠額 ⇒ null |
+| clearGenRequest | rsi, [opt] | 清除全域生成請求標記(policies 鎖內):opt.round 給出 ⇒ 只刪該輪所寫者;opt.seen(本輪計畫當下所見之標記)⇒ 另刪與之同一份者;皆未給 ⇒ 無條件刪(供人工與外部工具);作廢輪次用 { round: "rNNN" } |
+| readGenRequest | paths | 讀全域生成請求標記(policies/.gen_request.json);檔不存在或非 JSON ⇒ null(非 JSON 視同無標記,另印一行 stderr) |
+| markerStale | m, paths, [opt] | 標記是否失效(純函式 + 讀輪夾):輪夾無 summary.json 亦無 DONE.json(輪次未完成)∧(持有者 pid 已死 ∨ 心跳停止逾 heartbeatStaleMs ∨ 心跳之行程與標記不符)⇒ 失效;完成之輪之標記仍有效;pid 不可得 ⇒ 不判失效(保守) |
+| frontierOutcomesOf | nodes, rejected | 前緣條目之結案判讀(純函式):本輪之結果 → store.resolveFrontier 之 outcomes;執行 ⇒ executed、閘門拒絕 ⇒ rejectedByGate(附理由)、評估錯誤 ⇒ error(附錯誤摘要;暫時性失敗即 error 節點之 notes.transient 嚴格為 true 者,該筆另帶 transient: true);前閘拒絕而同 id 節點已被占用(存根未寫)⇒ 不動前緣 |
+| parentIdsOf | it | 計畫項之全部父節點 id(parentId ≠ root、parents、轉折點提取之 origin.from;去重去 root):多父全附,指紋相等為逐位精確之判定,多附只增加命中機會 |
+| aliasPreOf | it, fpOf | 計畫項 → aliasPre 協定欄(cfg.aliasPre 為真時附於 job 協定,供領域評估器於本臂評估後判「行為別名」而略過冗餘計算):每個父附其指紋;指紋 null 者略過;全無 ⇒ null |
+| isAliasShort | n | (相容;2026-10-01 起引擎不再使用)以領域原料之固定欄位判定行為別名短路;現由領域鉤子 domain.aliasShortOf 取代,本匯出只供舊腳本 |
+| writeFileAtomic | fp, data, [opt] | 原子寫檔:先寫同目錄暫存檔再 rename 覆蓋,鎖外之讀者只見舊檔或新檔之完整內容;Windows 目標檔被占用(EPERM / EACCES / EBUSY)時以有界重試等候(時限以單調時鐘計,於每次失敗後判定;等待不越過時限),用盡即拋錯(目標檔維持原內容,不退回非原子之直接覆寫);拋錯前盡力刪除暫存檔,刪不掉者錯誤之 tmpLeft 列其路徑;受寫域守門(RSI_WRITE_ROOT)約束。 |
+| readJsonl | fp, [opt] | 讀 jsonl:最後一列解析失敗 ⇒ 視為他程序追加中之半列而略過;中間列失敗 ⇒ 拋錯(skipBad 為真則略過並於 stderr 印一行警示;只給唯讀之消費端);檔不存在回 [] |
+| writeJsonl | fp, rows | 整檔寫 jsonl(經 writeFileAtomic;rows 為空 ⇒ 空檔) |
+| appendJsonl | fp, row | 追加一列到 jsonl(受寫域守門約束;追加為單次 appendFileSync,不經暫存檔) |
+| readJson | fp, [d] | 讀 JSON 檔;檔不存在回預設值 |
+| writeJson | fp, obj | 原子寫 JSON 檔(縮排 1 空格;經 writeFileAtomic) |
+| readOwner | fd | 讀持有者檔 &lt;fd>/owner(格式 `pid ISO時間 [token]`);空檔、半寫、時間非完整 ISO ⇒ null(視同尚未寫) |
+| newToken |  | 產生持有者 token(`pid.時戳.亂碼`;釋放時核對,免誤刪他方之鎖或槽) |
+| ownerLine | token | 持有者檔之內容列:`pid ISO時間 token` |
+| ownedBy | o, token | 持有者是否為呼叫端自己:有 token 則比 token;舊格式(無 token)則比 pid |
+| waitNote | s | 等待訊息(stderr 同步寫一行;事件迴圈被 Atomics.wait 凍結時仍即時可見;寫入失敗不拋) |
+| maxOfDir | dir, [dflt] | 槽位夾之上限:max(取槽時記於 &lt;dir>/.max 之上限或預設值, 現存最大槽號 + 1)——CLI 未帶 --max 時據以顯示與回收 |
+| sleepMs | ms | 同步睡眠(Atomics.wait;會阻塞事件迴圈,僅用於短暫之鎖與槽輪詢) |
+| usageOf | spec | 依 spec 組用法文字(用法首行、選項表、模式與其可用選項、通用之 --args-file 說明) |
+| parseCli | argv, spec, [opt] | 各 CLI 之統一參數解析(util.parseArgs strict 之上加型別與範圍、逐模式可用旗標、位置參數預設拒絕、--help、--args-file): |
+| isMainModule | metaUrl | 是否為本程序之進入點(各 CLI 之 isMain 判定,單一實作;URL 轉路徑只經 fileURLToPath) |
+| CliError | msg, [code] | 命令列參數錯誤(parseCli 之錯誤型別;預設 code 2 = 未執行任何動作) |
+| hookErrText | e | 鉤子拋出物轉訊息:Error 取 message,否則字串化 |
+| writeAllowed | fp, [opt] | 目標是否可寫(純判定):未設根 ⇒ true;否則目標之絕對路徑與其實際路徑(經 realpath,擋 junction 與符號連結)皆須在某根之下;根本身不可作為寫入目標 |
+
+<!-- wpt:api:end -->
 
 ## Installation
 
@@ -108,6 +223,52 @@ await test()
 ```
 
 ---
+
+## 用法
+匯入請用 `w-recursi/src/WRecursi.mjs`(`dist` 版之 `init()` 讀不到內建策略檔)。完整範例(含 `dream`)見上節 Example。
+
+```alias
+import fs from 'fs'
+import WRecursi from 'w-recursi/src/WRecursi.mjs'
+
+let { createRsi } = WRecursi
+
+let root = './_rsi_example'
+fs.rmSync(root, { recursive: true, force: true })
+
+//領域: 找出使 v = 9-(x-3)^2 最大之整數x
+let domain = {
+    name: 'toy',
+    validateSpec: (spec) => {
+        if (!Number.isInteger(spec.x)) {
+            throw new Error('x 須為整數')
+        }
+    },
+    summarize: (spec) => `x=${spec.x}`,
+    operators: [{
+        name: 'step',
+        family: 'move',
+        applies: () => true,
+        children: (s) => [
+            { spec: { x: s.x + 1 }, params: { d: 1 }, reason: '+1' },
+            { spec: { x: s.x - 1 }, params: { d: -1 }, reason: '-1' },
+        ],
+    }],
+    carriers: { origin: { x: 0 } },
+    evaluator: { mode: 'inProcess', evaluate: async (spec) => ({ v: 9 - (spec.x - 3) ** 2 }) },
+    score: (raw) => ({ S: raw.v, ladder: raw.v > 0 ? 1 : 0, flags: {} }),
+}
+
+let rsi = createRsi({ root, domain, budget: { arms: 3, novelty: 1, workers: 1 } }).init()
+for (let i = 0; i < 4; i++) {
+    await rsi.explore({ by: 'demo' })
+}
+let st = await rsi.status({ print: false })
+console.log(st.nNodes, st.top[0].summary, st.top[0].S)
+// => 6 x=3 9
+
+fs.rmSync(root, { recursive: true, force: true })
+```
 
 ## 概述
 
@@ -374,3 +535,6 @@ export * from 'w-recursi/src/protocol.mjs'
 - CLI `--mode proposals --out <file>`: a path inside the `governance` folder of the state root whose first segment below that folder starts with `..` (for example `governance/..notes.md` or `governance/..tmp/x.md`) is now rejected like any other path inside the folder (exit code 2, nothing written). This applies to the path as written and to the path resolved through links. Earlier releases treated such a name as being outside the folder and went on to write the file.
 - CLI `--mode arms --out <file>`: a path that is the `governance` folder of the state root, or anything inside it (as written or resolved through links), is now rejected with exit code 2 and the same message as for `--mode proposals --out`. Nothing is done: the menu is not printed, no file is written and the state root is not initialized. Earlier releases wrote the arm menu to such a path, which could overwrite the proposal ledger or the catalog extension file.
 - Write-root guard (environment variable `RSI_WRITE_ROOT`; `writeAllowed`, `assertWriteRoot` and every guarded write): the following targets are now rejected (`writeAllowed` returns `false`, guarded writes throw `ERSI_WRITE_ROOT`) although earlier releases accepted them: an allowed root that is a filesystem root, when the target is that root itself; a path containing a NUL character; on Windows, a path in which a segment below the allowed root is `<drive>:` and more segments follow it (for example `<root>\<drive>:\file`); and, on Windows, any target below an allowed root that resolves to the bare device prefix `\\.\`. Targets inside an allowed root whose names start with `..` stay accepted.
+
+## Documentation
+To view documentation or get support, visit [docs](https://yuda-lyu.github.io/w-recursi/global.html).
