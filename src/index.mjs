@@ -23,6 +23,7 @@ import { makeNode, rescore } from './tree/node.mjs'
 import { aliasMapOf } from './tree/alias.mjs'
 import { makeRegistry } from './search/operators.mjs'
 import { makeExplore, allocateRound, loadSummaries, roundDirs, peekRound, frontierOutcomesOf, parentIdsOf, aliasPreOf, isAliasShort } from './loop/explore.mjs'
+import { resumableRoundOf, addToRoundOf } from './loop/resume.mjs'
 import { makeAuto } from './loop/auto.mjs'
 import { makeStatus } from './loop/status.mjs'
 import { policyDevCheck, lastChangeAtOf } from './loop/policyDev.mjs'
@@ -73,7 +74,7 @@ export const DEFAULT_BUDGET = { arms: 8, novelty: 2, global: 0, workers: 4, maxG
  *
  * @type {Array}
  */
-export const CFG_KEYS = ['root', 'domain', 'budget', 'claims', 'dream', 'policyDev', 'slots', 'runner', 'maintenance', 'tmpDir', 'strictDomain', 'frontier', 'generation', 'aliasPre', 'turning', 'beforeWrite', 'evidenceKeys', 'arms', 'governance']
+export const CFG_KEYS = ['root', 'domain', 'budget', 'claims', 'dream', 'policyDev', 'slots', 'runner', 'maintenance', 'tmpDir', 'strictDomain', 'frontier', 'generation', 'aliasPre', 'turning', 'beforeWrite', 'evidenceKeys', 'arms', 'governance', 'resume']
 let warnedUnknown = new Set()
 let warnOnce = (key, msg) => { if (!warnedUnknown.has(key)) { warnedUnknown.add(key); console.warn(msg) } }
 //cfg 檢查(純函式;createRsi 據以警告 / strictDomain 拋錯):→ { unknown:[鍵], notes:[{ key, msg }] }
@@ -285,6 +286,10 @@ export let createRsi = (cfg = {}) => {
     }
     rsi.idOf = (spec) => nodeIdOf(spec, isFunction(domain.envHash) ? domain.envHash(spec) : '')
     rsi.explore = makeExplore(rsi)
+    //輪內續跑(2026-12-11;cfg.resume === true 才有值):可接續之輪(唯讀;explore 起跑時即接續之);呼叫端據以先知輪號(如協定所帶之輪號)
+    rsi.resumableRound = () => resumableRoundOf(rsi)
+    //加派(2026-12-11;cfg.resume):對開著之輪寫入加派之請求(rounds/rNNN/add/);執行中之 explore 於節點之間取用, 暫停中者於接續時取用
+    rsi.addToRound = (req, opt) => addToRoundOf(rsi, req, opt)
     rsi.dream = makeDream(rsi)
     rsi.auto = makeAuto(rsi)
     rsi.status = makeStatus(rsi)

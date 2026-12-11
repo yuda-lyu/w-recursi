@@ -134,8 +134,8 @@ let isTransient = (e) => { try { return !!e && e.transient === true } catch (err
  * 平行評估:mode "spawn"(每 worker 一個 node 子程序,總數受全域槽位限制;待辦 job 依 costOf 由大到小寫成單一佇列,worker 以 mkdir 原子認領下一個;起跑槽位不足者運行中補槽加開;同 tag 續跑只重算未完成者)或 "inProcess"(同程序 promise pool,測試與輕量評估器用)。keepDir 為 false 時由回傳之 commit() 於結果持久化後才刪工作夾
  *
  * @param {Array} jobs 輸入 [{ id, spec, protocol? }]
- * @param {Object} [opt={}] 輸入 { mode, workers:Number(4), tag, tmpDir, evaluatorModule(spawn 必填), evaluate/createContext/ctxOpt/ctx/meta(inProcess;未給 createContext 時取 ctx), protocol, costOf, slots:{ dir, max, timeoutMs, staleMs }, expandMs:Number(5000), keepDir:Boolean(預設 true), logDir, reclaimDays:Number(7), retryFailed:Boolean(false), cwd, env }
- * @returns {Promise} 回傳 Promise,resolve { results:Map(id → { ok, raw | error, meta, ms };評估器拋出之值帶 transient: true 者之失敗列另帶 transient: true,兩種模式同), exits, nWorkers, fd(僅 spawn 模式有), commit() }
+ * @param {Object} [opt={}] 輸入 { mode, workers:Number(4), tag, tmpDir, evaluatorModule(spawn 必填), evaluate/createContext/ctxOpt/ctx/meta(inProcess;未給 createContext 時取 ctx), protocol, costOf, slots:{ dir, max, timeoutMs, staleMs }, expandMs:Number(5000), keepDir:Boolean(預設 true), logDir, reclaimDays:Number(7), retryFailed:Boolean(false), cwd, env, onResult(row, job)(inProcess;每個 job 完成即呼叫), shouldStop()(inProcess;取下一個 job 前呼叫, 真值 ⇒ 不再取新 job), pullJobs()(inProcess;取下一個 job 前呼叫, 回 job 陣列 ⇒ 加派;給了則 worker 數取 workers), pullMs:Number(2000;inProcess 且給 pullJobs 時佇列空之再問間隔,須為大於 0 且不超過 2147483647 之有效數字,否則用 2000;任一 job 結束即提前再問) }
+ * @returns {Promise} 回傳 Promise,resolve { results:Map(id → { ok, raw | error, meta, ms };評估器拋出之值帶 transient: true 者之失敗列另帶 transient: true,兩種模式同), exits, nWorkers, fd(僅 spawn 模式有), commit(), stopped?(inProcess 因 shouldStop 而未取完者才有:{ why, pending:[id] }) }
  * @throws {Error} inProcess 缺 evaluate、spawn 缺 evaluatorModule、槽位逾時時拋出
  * @example
  * let run = await runJobs([{ id: 'a', spec: { x: 1 } }, { id: 'b', spec: { x: 2 } }], { mode: 'inProcess', workers: 2, evaluate: async (spec) => ({ v: spec.x * 10 }) })
@@ -148,21 +148,47 @@ export let runJobs = async (jobs, opt = {}) => {
     if (O.mode === 'inProcess') {
         if (!isFunction(O.evaluate)) { throw new Error('runJobs(inProcess): 缺 evaluate') }
         let ctx = isFunction(O.createContext) ? await O.createContext(O.ctxOpt || {}) : (O.ctx || null)
-        let nW = Math.max(1, Math.min(O.workers, jobs.length))
+        //opt.pullJobs(給了才有;2026-12-11):worker 數取 opt.workers(不受起始 job 數所限;加派之 job 可並行至上限)
+        let nW = Math.max(1, isFunction(O.pullJobs) ? O.workers : Math.min(O.workers, jobs.length))
         let results = new Map()
         let queue = [...jobs]
+        //輪內續跑(2026-12-11;inProcess 才有;皆可省 ⇒ 逐字同改前):
+        //  opt.onResult(row, job):每個 job 一完成即呼叫(await;於取下一個 job 之前)—— 呼叫端據以逐 job 持久化(如入樹、寫完成紀錄);拋錯 ⇒ 該列另帶 onResultError(不中斷他 job)
+        //  opt.shouldStop():每次取下一個 job 之前呼叫, 回真值 ⇒ 本次不再取新 job(進行中者做完);回傳另帶 stopped: { why, pending:[未取之 id] }
+        //  opt.pullJobs():每次取下一個 job 之前(shouldStop 之後)呼叫, 回 job 陣列 ⇒ 併入佇列(加派);佇列空而他 worker 仍在評估者每 opt.pullMs(預設 2000)毫秒再問一次, 全部閒置才結束
+        //  opt.pullMs(2026-12-12;F7):須為 (0, 2147483647] 之有效數字(數字或十進位數字字串;N2 計時值)⇒ 用其值;其餘(未給、0、負、true、'0x10'、Infinity…)⇒ 2000
+        //  閒置之等候(F13):任一 job 結束即喚醒等候中之 worker(不必等滿 pullMs ⇒ 末個 job 結束時其餘 worker 立即收尾)
+        let pullMs = isenum(O.pullMs, { use: 'timer', gt: 0 }) ? Number(O.pullMs) : 2000
+        let waiters = []
+        let wake = () => { let ws = waiters; waiters = []; for (let w of ws) { w() } }
+        let idle = () => new Promise((resolve) => {
+            let t = null
+            let done = () => { clearTimeout(t); resolve() }
+            t = setTimeout(() => { waiters = waiters.filter((w) => w !== done); resolve() }, pullMs)
+            waiters.push(done)
+        })
+        let stopWhy = null
+        let active = 0
         let run = async () => {
             for (;;) {
+                if (!stopWhy && isFunction(O.shouldStop)) { let w = null; try { w = O.shouldStop() } catch (e) { w = null } if (w) { stopWhy = w === true ? 'shouldStop' : String(w) } }
+                if (stopWhy) { return }
+                if (isFunction(O.pullJobs)) { let more = null; try { more = await O.pullJobs() } catch (e) { more = null } if (Array.isArray(more) && more.length) { queue.push(...more) } }
                 let job = queue.shift()
+                if (!job && isFunction(O.pullJobs) && active > 0) { await idle(); continue }
                 if (!job) { return }
+                active++
                 let t = Date.now()
                 try { let raw = await O.evaluate(job.spec, ctx, job.protocol || O.protocol || {}); results.set(job.id, { id: job.id, ok: true, raw, meta: isFunction(O.meta) ? O.meta(ctx) : null, ms: Date.now() - t }) }
                 //暫時性失敗(使用端 Gitea #157):評估器拋出之值帶 transient: true(嚴格比對;讀取拋錯 ⇒ 視為未帶)⇒ 失敗列另帶 transient: true(與 worker.mjs 之子程序模式同;其餘失敗不帶此鍵 ⇒ 舊形逐字)
                 catch (e) { results.set(job.id, { id: job.id, ok: false, error: String(e && e.stack || e), ...(isTransient(e) ? { transient: true } : {}), ms: Date.now() - t }) }
+                if (isFunction(O.onResult)) { try { await O.onResult(results.get(job.id), job) } catch (e) { results.get(job.id).onResultError = String(e && e.message || e) } }
+                active--
+                wake()
             }
         }
         await Promise.all(range(nW).map(run))
-        return { results, exits: [], nWorkers: nW, commit: () => ({ removed: false, why: 'inProcess' }) }
+        return { results, exits: [], nWorkers: nW, commit: () => ({ removed: false, why: 'inProcess' }), ...(stopWhy ? { stopped: { why: stopWhy, pending: queue.map((j) => j.id) } } : {}) }
     }
     if (!O.evaluatorModule) { throw new Error('runJobs(spawn): 缺 evaluatorModule') }
     let fdJobs = path.join(O.tmpDir || path.join(process.cwd(), 'tmp'), 'jobs')

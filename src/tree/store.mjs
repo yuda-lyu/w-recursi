@@ -57,7 +57,7 @@ export const FRONTIER_BLOCKED = 'blocked'
  * 發現樹之儲存(多 session 併行安全:所有「讀 → 改 → 整檔重寫」皆在跨程序鎖內):nodes/{id}.json.gz 完整節點、index.jsonl 每節點一行摘要、frontier.jsonl 提出但未執行之候選、lore.jsonl 方向性經驗(只追加)
  *
  * @param {Object} o 輸入 { paths:Object(makePaths 之回傳,必填), domain:Object(summarize、carrierOf、indexExtra 等鉤子), claims:Object(staleMs) }
- * @returns {Object} 回傳 { paths, fpNode, getNode, hasNode, putNode(node, { skipIfStatus }), updateNode(id, fn), claimNodes(items, { round, by }), setStatus(ids, status, opt), reclaimStale(opt), listIndex, indexRowOf, loadNodes(pred), listFrontier, pushFrontier(items), markFrontier(hashes, status), resolveFrontier(outcomes, opt), claimFrontier(hash, by, opt), releaseFrontier(hash, by, status, opt), listLore, appendLore(row), lock(fn, name) }
+ * @returns {Object} 回傳 { paths, fpNode, getNode, hasNode, putNode(node, { skipIfStatus }), updateNode(id, fn), claimNodes(items, { round, by }), setStatus(ids, status, opt), reclaimStale(opt), resumeClaims(ids, { round, by, isLive, rerun, guard }), peekResume(ids, { round, isLive, rerun }), listIndex, indexRowOf, loadNodes(pred), listFrontier, pushFrontier(items), markFrontier(hashes, status), resolveFrontier(outcomes, opt), claimFrontier(hash, by, opt), releaseFrontier(hash, by, status, opt), listLore, appendLore(row), lock(fn, name) }
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -223,6 +223,59 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
         return out
     })
 
+    //輪內續跑之逐項判定(2026-12-12;resumeClaims 與 peekResume 共用 ⇒ 「可否接續」之預判與實際接手同一判定;節點檔為準, 索引列之 claim 無 round)
+    //  ids 即本輪之節點清單(plan.json.items ∪ 已受理之加派;呼叫端給)⇒ 可接手 = 狀態 planned / running、claim.round === round 而認領者不存活(isLive(pid, claim) 判);
+    //    或 stale 而 node.round === round(認領存根所寫之輪;回收只改狀態與 notes, 不改 round ⇒ 不看 notes.stale.claim);
+    //    rerun 所列之 id 另可接手「本輪已結」者(executed / error / rejectedByGate 且 node.round === round)
+    //  回 { cands:[節點], skipped:[{ id, why }], live:[id] }
+    let resumeJudge = (ids, { round, isLive, rr }) => {
+        let byId = keyBy(listIndex(), 'id')
+        let cands = [], skipped = [], live = []
+        for (let id of castArray(ids)) {
+            let n = byId[id] ? readNode(id) : null
+            if (!n) { skipped.push({ id, why: '無節點' }); continue }
+            if ([STATUS.PLANNED, STATUS.RUNNING].includes(n.status)) {
+                if (get(n, 'claim.round') !== round) { skipped.push({ id, why: `已${n.status}(他輪)` }); continue }
+                if (isLive(get(n, 'claim.pid'), n.claim || null)) { live.push(id); continue }
+                cands.push(n); continue
+            }
+            if (n.status === STATUS.STALE && n.round === round) { cands.push(n); continue }
+            if (rr.has(id) && n.round === round && [STATUS.EXECUTED, STATUS.ERROR, STATUS.REJECTED].includes(n.status)) { cands.push(n); continue }
+            skipped.push({ id, why: `已${n.status}` })
+        }
+        return { cands, skipped, live }
+    }
+    //輪內續跑之預判(唯讀、不取鎖;節點檔為原子寫):回 { claimed:[可接手之 id], skipped, live };與 resumeClaims 同一判定
+    let peekResume = (ids, { round, isLive = (pid) => !!pid && pidAlive(pid), rerun = [] } = {}) => {
+        let j = resumeJudge(ids, { round, isLive, rr: new Set(castArray(rerun)) })
+        return { claimed: j.cands.map((n) => n.id), skipped: j.skipped, live: j.live }
+    }
+    //輪內續跑之接手(2026-12-11;explore 於 cfg.resume 時用;未用者不經過):鎖內逐項 CAS(判定見 resumeJudge)
+    //  guard()(可省):鎖內、逐項判定之前呼叫, 回 false ⇒ 全部不接手(回 { claimed: [], aborted: true });供呼叫端於同一把鎖內判定並登記輪之持有者(兩個續跑者不得同時接手同一輪)
+    //  任一項之認領者存活 ⇒ 全部不接手(回 live:該等 id);接手者改為本程序之 planned(claim 帶 resumed: true;notes.stale 移除)
+    //  回 { claimed:[id], skipped:[{ id, why }], live:[id], aborted? }
+    let resumeClaims = (ids, { round, by = `pid${process.pid}`, isLive = (pid) => !!pid && pidAlive(pid), rerun = [], guard = null } = {}) => {
+        paths.ensure()
+        let rr = new Set(castArray(rerun))
+        return lock(() => {
+            if (typeof guard === 'function' && guard() === false) { return { claimed: [], skipped: [], live: [], aborted: true } }
+            let rows = listIndex()
+            let { cands, skipped, live } = resumeJudge(ids, { round, isLive, rr })
+            if (live.length) { return { claimed: [], skipped, live } }
+            let now = nowIso()
+            for (let n of cands) {
+                n.status = STATUS.PLANNED
+                n.claim = { by, pid: process.pid, at: now, round, resumed: true }
+                if (isPlainObject(n.notes) && n.notes.stale) { let rest = { ...n.notes }; delete rest.stale; n.notes = size(rest) ? rest : null }
+                n.updatedAt = now
+                writeNodeFile(n)
+                upsertRow(rows, indexRowOf(n))
+            }
+            if (cands.length) { writeJsonl(paths.index, rows) }
+            return { claimed: cands.map((n) => n.id), skipped, live }
+        })
+    }
+
     //前緣(提出但未執行之候選;以 specHash 去重)
     let listFrontier = () => readJsonl(paths.frontier)
     let pushFrontier = (items) => { paths.ensure(); return lock(() => {
@@ -325,7 +378,7 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
 
     let loadNodes = (pred = null) => compact(listIndex().filter((r) => !pred || pred(r)).map((r) => readNode(r.id)))
 
-    return { paths, fpNode, getNode, hasNode, putNode, updateNode, claimNodes, setStatus, reclaimStale, listIndex, indexRowOf, loadNodes, listFrontier, pushFrontier, markFrontier, resolveFrontier, claimFrontier, releaseFrontier, listLore, appendLore, lock }
+    return { paths, fpNode, getNode, hasNode, putNode, updateNode, claimNodes, setStatus, reclaimStale, resumeClaims, peekResume, listIndex, indexRowOf, loadNodes, listFrontier, pushFrontier, markFrontier, resolveFrontier, claimFrontier, releaseFrontier, listLore, appendLore, lock }
 }
 
 export default makeStore

@@ -58,7 +58,7 @@ let deadlineSkipOf = (g, at) => ({ why: DEADLINE_WHY, detail: g.why || '截止�
  * 每輪標準動作工廠(createRsi 以之組 rsi.auto):探索 → 做夢快照(寫 scores.jsonl;可設 dream.everyRound = false 或 minIntervalMs 交由獨立排程)→ 領域鉤子(afterRound;失敗 ⇒ hook.failed)→ 策略開發觸發判定 → 報告。接受新策略(dream --accept)刻意不在此(單一寫者步驟,由策略開發代理另行執行)。opt.deadlineAt(毫秒)給出時,做夢開工前判截止點
  *
  * @param {Object} rsi 輸入實例
- * @returns {Function} 回傳 async (opt) => { ...explore 之結果, dream, dreamSkip, hook, policyDev, stagesSec };opt: explore 之 opt + { accept, noDream, deadlineAt, mayStart }
+ * @returns {Function} 回傳 async (opt) => { ...explore 之結果, dream, dreamSkip, hook, policyDev, stagesSec, paused?(暫停時:{ at: 'nodes' | 'beforeDream', why, … }) };opt: explore 之 opt + { accept, noDream, deadlineAt, mayStart, shouldPause(stage)('nodes' | 'dream';真值 ⇒ 停在該安全點) }
  * @throws {Error} opt.deadlineAt 給了而非有效數字(數字或十進位數字字串)時於探索前拋出
  * @example
  * import fs from 'fs'
@@ -89,6 +89,16 @@ export let makeAuto = (rsi) => async (opt = {}) => {
     let ex = await rsi.explore(opt)
     let stagesSec = { explore: sec(t0) }
     if (ex.dry) { return { ...ex, dream: null, dreamSkip: null, hook: null, policyDev: null, stagesSec } }
+    //暫停(2026-12-11;opt.shouldPause(stage) 給了才可能;未給 ⇒ 逐字同改前):
+    //  ①節點階段中暫停(explore 回 paused;cfg.resume 時):本輪仍開著 ⇒ 不做夢、不跑鉤子與策略開發判定、不改寫報告(下次以 explore 之續跑接續)
+    //  ②節點已齊、做夢之前:shouldPause('dream') 回真值 ⇒ 同上不做夢、不跑鉤子(summary.json 已寫;做夢 / 鉤子由領域之補做夢接續)
+    let pausedOf = (p) => ({ ...ex, paused: p, dream: null, dreamSkip: { why: '暫停', detail: p.why }, hook: null, policyDev: null, stagesSec })
+    if (ex.paused) { return pausedOf(ex.paused) }
+    if (isFunction(opt.shouldPause)) {
+        let w = null
+        try { w = opt.shouldPause('dream') } catch (e) { w = null }
+        if (w) { return pausedOf({ at: 'beforeDream', why: w === true ? 'shouldPause' : String(w) }) }
+    }
     let d = null, dreamSkip = null
     let dcfg = get(rsi.cfg, 'dream', {}) || {}
     let every = dcfg.everyRound !== false && !opt.noDream

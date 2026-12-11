@@ -118,18 +118,18 @@ describe('unit-package', function() {
             assert.ok(!gi.some((l) => /^\/?(src|dist|toolg|docs)\/?$/.test(l) || /^\/?test(\/tools)?\/?$/.test(l)), '.gitignore 不得排除 src、dist、toolg、docs、test、test/tools')
         })
 
-        it('REC-19 深層路徑穩定:src/ 全部 33 檔與 test/tools/toy.mjs、toyArms.mjs 皆在原路徑(使用端以路徑深層匯入,不得改名、搬動)', () => {
+        it('REC-19 深層路徑穩定:src/ 全部 34 檔與 test/tools/toy.mjs、toyArms.mjs 皆在原路徑(使用端以路徑深層匯入,不得改名、搬動)', () => {
             const STABLE = [
                 'src/index.mjs', 'src/protocol.mjs', 'src/WRecursi.mjs', 'src/cli.mjs',
                 ...['canonical', 'cli', 'domainContract', 'hookResult', 'jsonl', 'lock', 'paths', 'proc', 'slots', 'writeRoot'].map((n) => `src/core/${n}.mjs`),
                 ...['alias', 'node', 'store', 'view'].map((n) => `src/tree/${n}.mjs`),
                 ...['arms', 'governance', 'operators', 'policyV0', 'turning'].map((n) => `src/search/${n}.mjs`),
-                ...['auto', 'explore', 'generation', 'policyDev', 'report', 'status'].map((n) => `src/loop/${n}.mjs`),
+                ...['auto', 'explore', 'generation', 'policyDev', 'report', 'resume', 'status'].map((n) => `src/loop/${n}.mjs`), //resume 2026-12-12 新增(REC-24)
                 ...['dream', 'replay'].map((n) => `src/sim/${n}.mjs`),
                 ...['runner', 'worker'].map((n) => `src/eval/${n}.mjs`),
                 'test/tools/toy.mjs', 'test/tools/toyArms.mjs',
             ]
-            assert.strictEqual(STABLE.length, 35)
+            assert.strictEqual(STABLE.length, 36)
             assert.deepStrictEqual(STABLE.filter((f) => !fs.existsSync(path.join(ROOT, f))), [])
         })
 
@@ -144,16 +144,18 @@ describe('unit-package', function() {
     })
 
     describe('② 依賴對帳與按需引入', () => {
-        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 getTrace、iseint、isPathInside、isPidAlive、isenum、isPlainObj);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
+        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 execProcessListSync、genID、getTrace、iseint、isPathInside、isPidAlive、isenum、isPlainObj);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
             let bare = bareOf(srcFiles())
             let pkgs = new Set([...bare.keys()].filter((s) => !isBuiltin(s)).map(pkgNameOf))
             //2026-11-14:wsemi 只用觀察回調之單一實作 wsemi/src/getTrace.mjs(計時器相關函數之制式;core/jsonl 之 writeFileAtomic)
             //2026-11-16(使用端 Gitea #157):cfg.frontier.maxTransient 之正整數判定用 wsemi 共用函數 iseint(規格〈輸入參數之檢測機制〉§7.1:個數 = N2 正整數,不自寫 Number.isInteger 類之判定)
             //cli 之 --out 守門與 core/writeRoot 寫域守門之路徑內判定用 wsemi 共用函數 isPathInside(REC-22),不自寫前綴比對
             //2026-12-07(排程第 951 項):行程存活判定用 wsemi isPidAlive、數值與時限輸入之有效數字判定用 isenum、--args-file 內容之一般物件判定用 isPlainObj(規格 O1),不自寫等價判定;REC-23
-            assert.deepStrictEqual([...pkgs].sort(), ['lodash-es', 'wsemi'], 'src/ 只應引用 lodash-es 與 wsemi(getTrace、iseint、isPathInside、isPidAlive、isenum、isPlainObj)')
-            assert.deepStrictEqual([...bare.keys()].filter((s) => pkgNameOf(s) === 'wsemi').sort(), ['wsemi/src/getTrace.mjs', 'wsemi/src/isPathInside.mjs', 'wsemi/src/isPidAlive.mjs', 'wsemi/src/isPlainObj.mjs', 'wsemi/src/iseint.mjs', 'wsemi/src/isenum.mjs'], 'wsemi 只引用 getTrace、iseint、isPathInside、isPidAlive、isenum 與 isPlainObj')
-            for (let f of ['getTrace', 'iseint', 'isPathInside', 'isPidAlive', 'isenum', 'isPlainObj']) { assert.doesNotThrow(() => import.meta.resolve(`wsemi/src/${f}.mjs`), f) }
+            //2026-12-12(輪內續跑;REC-24):續跑之 job tag 與加派請求之檔名亂碼用 wsemi genID(不自寫 Math.random 之亂碼;genIDSeq 另帶 uuid 依賴, 不用);
+            //  認領 / 心跳之 pid 重用判定(F6)以 wsemi execProcessListSync 取 pid 之現行程序啟動時刻(不引用 os ⇒ 內建模組清單不變)
+            assert.deepStrictEqual([...pkgs].sort(), ['lodash-es', 'wsemi'], 'src/ 只應引用 lodash-es 與 wsemi(execProcessListSync、genID、getTrace、iseint、isPathInside、isPidAlive、isenum、isPlainObj)')
+            assert.deepStrictEqual([...bare.keys()].filter((s) => pkgNameOf(s) === 'wsemi').sort(), ['wsemi/src/execProcessListSync.mjs', 'wsemi/src/genID.mjs', 'wsemi/src/getTrace.mjs', 'wsemi/src/isPathInside.mjs', 'wsemi/src/isPidAlive.mjs', 'wsemi/src/isPlainObj.mjs', 'wsemi/src/iseint.mjs', 'wsemi/src/isenum.mjs'], 'wsemi 只引用 execProcessListSync、genID、getTrace、iseint、isPathInside、isPidAlive、isenum 與 isPlainObj')
+            for (let f of ['execProcessListSync', 'genID', 'getTrace', 'iseint', 'isPathInside', 'isPidAlive', 'isenum', 'isPlainObj']) { assert.doesNotThrow(() => import.meta.resolve(`wsemi/src/${f}.mjs`), f) }
             let wsemi = JSON.parse(read('node_modules/wsemi/package.json'))
             assert.ok(wsemi.dependencies && wsemi.dependencies['lodash-es'], '前提:wsemi 之依賴含 lodash-es(package.json 因此不另宣告)')
             assert.deepStrictEqual(Object.keys(pkg.dependencies), ['wsemi'])

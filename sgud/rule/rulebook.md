@@ -29,7 +29,7 @@
 ### REC-02 整檔重寫為原子寫;只追加之紀錄檔容忍半列
 
 - **規則**:`writeFileAtomic`(同目錄暫存檔 + rename)為整檔寫入之唯一原語(`writeJson`、`writeJsonl`、節點檔皆經它);Windows 之 EPERM / EACCES / EBUSY(目標正被讀者開啟)以帶亂數之短間隔有界重試(`opt.retryMs`,預設 15 秒),**用盡即拋 `ERSI_ATOMIC_RENAME`、目標檔不變,不得退回直接覆寫目標**(2026-11-14,第 429 項:原退回直寫 = 截斷再寫,高負載下讀者讀到截斷檔;時限以單調時鐘計,等待不越過時限);任何拋錯路徑(寫暫存檔失敗、非暫時性錯誤、用盡)皆先盡力刪暫存檔,刪不掉者錯誤帶 `tmpLeft`(不靜默);重試以觀察回調 `opt.onTrace`(wsemi `getTrace`;`retry` / `renamed` / `giveUp`)告知;`readJsonl` 最後一列解析失敗視為追加中之半列而略過,中間列壞 ⇒ 拋錯(`skipBad` 僅供唯讀之只追加紀錄檔之消費端)。
-- **盤點指令**:`git grep -nE "fs\.(writeFileSync|appendFileSync)\(" -- src`(直寫站點;須為暫存檔、owner 檔、報告 md、請求文,或 `appendJsonl` 本體;`core/jsonl.mjs` 內對目標路徑之直寫須為 0)。
+- **盤點指令**:`git grep -nE "fs\.(writeFileSync|appendFileSync)\(" -- src`(直寫站點;須為暫存檔、owner 檔、報告 md、請求文,或 `appendJsonl` 本體;`core/jsonl.mjs` 內對目標路徑之直寫須為 0)。刻意不套(2026-12-12):`loop/resume.mjs` 之 `addToRoundOf` 寫後再查之 `roundClosed` 結果以 `{ flag: 'wx' }` 直寫(須「不覆寫他方之結果」,原子改名做不到;理由與半檔之處置見 REC-24)。
 - **測試**:`unit-atomic`(他程序反覆改寫時鎖外讀者 0 解析錯、列數恆完整;AT10 目標被持有 ⇒ 拋錯而目標不變、從未直寫;AT11 於重試事件中釋放 ⇒ 改名成功;AT12 觀察回調五種、`retryMs`、非暫時性錯誤;`skipBad`)。
 
 ### REC-03 身分雜湊為凍結契約
@@ -82,7 +82,7 @@
 ### REC-11 欠額觸發生成:全域一份標記、持有者判活、早退仍計連續欠額
 
 - **規則**:新區域額度填不滿 ⇒ 寫 `rounds/rNNN/GENERATION_REQUEST.md` 與全域標記 `policies/.gen_request.json`(全域只留一份,`policies` 鎖內);標記記 pid / 行程啟動時刻 / 輪夾;輪夾無 summary / DONE 且(持有者已死 ∨ 心跳停逾 `heartbeatStaleMs` ∨ 心跳行程與標記不符)⇒ 失效,欠額之輪接手;清除只刪「本輪所寫或計畫當下所見」之標記;他 session 已有有效標記(早退)時連續欠額仍以 `debtStreakOf` 計並更新標記之 debt / streak,達 `escalateRounds` ⇒ 報告升級;`debtAfterClaims`(opt-in)以認領後實得計欠額。
-- **測試**:`unit-genRequest`、`unit-genStreak`、`unit-genEmbed`、`unit-debtClaims`、`unit-turning`(欠額 → 請求 → 清除)。
+- **測試**:`unit-genRequest`、`unit-genStreak`、`unit-genEmbed`、`unit-debtClaims`、`unit-turning`(欠額 → 請求 → 清除)、`unit-resumeFix` RF18(輪內續跑時之推論:欠額之輪之持有者被殺後,接續前與接續中之暫停時 `markerStale` 皆判失效〔持有者 pid 已死〕,接續完成後標記之 pid 不變而判有效——標記不因續跑改寫,REC-24)。
 
 ### REC-12 runner:job 鍵比對、動態佇列、工作夾提交界線
 
@@ -116,13 +116,13 @@
 
 ### REC-18 發布面、依賴與去識別(本套件為公開庫)
 
-- **規則**:`package.json` 不設 `exports` / `files` / `type`,`main` 指 dist UMD,scripts 只有 `test` 與 `deploy`;不提供 `.npmignore`(npm 包＝git 版控內容,`sgud/`、`test/`〔含 `test/tools/`〕、`docs/` 隨包,`CLAUDE*.md` 由 `.gitignore` 排除);依賴只宣告 `wsemi`(`lodash-es` 由其依賴帶入,`src/` 一律 `lodash-es/<函數>.js` 單函數路徑,不整包匯入;`src/` 之 wsemi 只引用六個單檔實作(2026-12-07 由三個增為六個,REC-23):觀察回調 `wsemi/src/getTrace.mjs`〔2026-11-14〕、`cfg.frontier.maxTransient` 之正整數判定 `wsemi/src/iseint.mjs`〔2026-11-16,規格〈輸入參數之檢測機制〉不自寫等價判定;其相依 `isenum` / `_numRange` / `_numOpt` / `_const` 皆無裸 import〕,與路徑內判定 `wsemi/src/isPathInside.mjs`〔2026-11-30,REC-22;`core/writeRoot.mjs` 與 `cli.mjs` 引用;其相依不匯入 node 內建模組〕,與 2026-12-07 新增之 `wsemi/src/isPidAlive.mjs`〔`core/proc.mjs` 之行程存活判定;其相依僅 `iseint` 與 `_execKillKit`,後者無 import〕、`wsemi/src/isenum.mjs`〔有效數字判定,`iseint` 之相依,本已在圖內〕、`wsemi/src/isPlainObj.mjs`〔`core/cli.mjs` 之 `--args-file` 內容判定〕,六者打包進 dist;改前後之 import 圖檔數與盤點方式見 `toolg/gDistRollup.mjs` 之註解:2026-12-07 於 wsemi 1.9.104 重盤共 338 檔〔本套件 30、`node_modules` 308〕,node 內建模組 7 個,皆出自本套件);node 內建模組在 `src/` 一律無前綴,且與 `toolg/gDistRollup.mjs` 之 external / globals 一致;`src/` 每個匯出皆有 JSDoc(說明、`@param`、`@returns`、`@example`),範例實跑;**發布內容(程式、測試、`sgud/`、README、註解)不得出現宿主專案之路徑、檔名、內部輪號、工單編號與業務領域字樣**,需求出處只寫「使用端」與 Gitea 編號。
+- **規則**:`package.json` 不設 `exports` / `files` / `type`,`main` 指 dist UMD,scripts 只有 `test` 與 `deploy`;不提供 `.npmignore`(npm 包＝git 版控內容,`sgud/`、`test/`〔含 `test/tools/`〕、`docs/` 隨包,`CLAUDE*.md` 由 `.gitignore` 排除);依賴只宣告 `wsemi`(`lodash-es` 由其依賴帶入,`src/` 一律 `lodash-es/<函數>.js` 單函數路徑,不整包匯入;`src/` 之 wsemi 只引用六個單檔實作(2026-12-07 由三個增為六個,REC-23):觀察回調 `wsemi/src/getTrace.mjs`〔2026-11-14〕、`cfg.frontier.maxTransient` 之正整數判定 `wsemi/src/iseint.mjs`〔2026-11-16,規格〈輸入參數之檢測機制〉不自寫等價判定;其相依 `isenum` / `_numRange` / `_numOpt` / `_const` 皆無裸 import〕,與路徑內判定 `wsemi/src/isPathInside.mjs`〔2026-11-30,REC-22;`core/writeRoot.mjs` 與 `cli.mjs` 引用;其相依不匯入 node 內建模組〕,與 2026-12-07 新增之 `wsemi/src/isPidAlive.mjs`〔`core/proc.mjs` 之行程存活判定;其相依僅 `iseint` 與 `_execKillKit`,後者無 import〕、`wsemi/src/isenum.mjs`〔有效數字判定,`iseint` 之相依,本已在圖內〕、`wsemi/src/isPlainObj.mjs`〔`core/cli.mjs` 之 `--args-file` 內容判定〕,六者打包進 dist;2026-12-12 增為八個(REC-24):`wsemi/src/genID.mjs`〔續跑之 job tag 與加派請求檔名之亂碼;不自寫 `Math.random`〕、`wsemi/src/execProcessListSync.mjs`〔認領與心跳之 pid 重用判定;其相依僅 `child_process`、`fs` 與 `lodash-es/get.js`,不增 `src/` 之 node 內建模組〕——`toolg/gDistRollup.mjs` 註解內之 import 圖檔數未隨之重盤(該輪禁改 `toolg/`,待下次整理 toolg 時重盤);改前後之 import 圖檔數與盤點方式見 `toolg/gDistRollup.mjs` 之註解:2026-12-07 於 wsemi 1.9.104 重盤共 338 檔〔本套件 30、`node_modules` 308〕,node 內建模組 7 個,皆出自本套件);node 內建模組在 `src/` 一律無前綴,且與 `toolg/gDistRollup.mjs` 之 external / globals 一致;`src/` 每個匯出皆有 JSDoc(說明、`@param`、`@returns`、`@example`),範例實跑;**發布內容(程式、測試、`sgud/`、README、註解)不得出現宿主專案之路徑、檔名、內部輪號、工單編號與業務領域字樣**,需求出處只寫「使用端」與 Gitea 編號。
 - **盤點指令**:不手寫式,以守門測試為準——判準與具名例外見 `test/unit-package.test.mjs` 之 `HOST_PATTERNS` / `HOST_EXCEPTIONS`;`git grep -nE "from 'lodash-es'" -- src` 應無輸出。
 - **測試**:`unit-package`(①發布面 ②依賴與按需引入 ③打包清單 ④g.mjs 與 README ⑤JSDoc 覆蓋與範例實跑 ⑥去識別)。
 
 ### REC-19 深層路徑穩定
 
-- **規則**:`src/` 下全部 33 檔(`index.mjs`、`protocol.mjs`、`WRecursi.mjs`、`cli.mjs`、`core/{canonical,cli,domainContract,hookResult,jsonl,lock,paths,proc,slots,writeRoot}.mjs`、`tree/{alias,node,store,view}.mjs`、`search/{arms,governance,operators,policyV0,turning}.mjs`(`governance` 2026-11-14 新增)、`loop/{auto,explore,generation,policyDev,report,status}.mjs`、`sim/{dream,replay}.mjs`、`eval/{runner,worker}.mjs`)與 `test/tools/{toy,toyArms}.mjs` 之路徑不得改名、搬動(使用端以路徑深層匯入;另有大量封存腳本經轉發檔引用)。
+- **規則**:`src/` 下全部 34 檔(`index.mjs`、`protocol.mjs`、`WRecursi.mjs`、`cli.mjs`、`core/{canonical,cli,domainContract,hookResult,jsonl,lock,paths,proc,slots,writeRoot}.mjs`、`tree/{alias,node,store,view}.mjs`、`search/{arms,governance,operators,policyV0,turning}.mjs`(`governance` 2026-11-14 新增)、`loop/{auto,explore,generation,policyDev,report,resume,status}.mjs`(`resume` 2026-12-12 新增,REC-24)、`sim/{dream,replay}.mjs`、`eval/{runner,worker}.mjs`)與 `test/tools/{toy,toyArms}.mjs` 之路徑不得改名、搬動(使用端以路徑深層匯入;另有大量封存腳本經轉發檔引用)。
 - **盤點指令**:`git ls-files src test/tools`(或尚未提交時 `ls -R src test/tools`)與本條清單逐一比對。
 - **測試**:`unit-package`(深層路徑案)。
 
@@ -170,6 +170,25 @@
   刻意不動:`writeFileAtomic` 之有界重試(事件名、錯誤碼 `ERSI_ATOMIC_RENAME` 與時限語意與 wsemi 之原子寫不同)、`readJsonl` / `readJson` 與 `--args-file` 之 `JSON.parse`(保留失敗型式與解析位置)、`--set k=v` 之值正則(刻意只收一般十進位)、`writeRoot` 之 `typeof` 判定、`canonical` 之正規化 JSON 與雜湊(凍結契約)、`domainContract` 之型別名、`sleepSync`(僅本套件內重複)、`new Date().toISOString()`(檔案格式契約)、領域分數之 `isNumber`(是否可為 NaN 屬領域);鎖與槽位之目錄鎖不屬本規則(另案)。
 - **盤點指令**:`git grep -nE "Number\(|parseInt\(|parseFloat\(|isFinite\(" -- src`(逐筆核對:輸入來源為使用者或設定者須先經 `isenum` / `iseint`;內部計算結果、時間差、索引、已驗之值不在此限);`git grep -nE "process\.kill\(" -- src`(只應出現在 `core/proc.mjs`〔經 wsemi〕、`core/lock.mjs`、`core/slots.mjs` 之發信號處,不得再有自寫之存活判定)。
 - **測試**:`unit-numInput`(NI01 ~ NI10:命令列 `int` / `num`、`--args-file` 內容、`pidAlive` 之語意〔直接呼叫;各呼叫站點之行為由 `unit-lock`、`unit-slots` 等既有測試覆蓋〕、`deadlineAt`〔含超出 `Date` 範圍之 NI05y 與略過紀錄字樣之 NI05z〕、心跳之 `setInterval` 延遲、`reclaimDays`〔含預設 7 日之邊界夾〕、`minIntervalMs`〔含他方持有互斥租約時僅正值被擋〕、`retryMs`〔NI09c 以假單調時鐘量嘗試次數〕,每項皆含合法值之行為不變對照;共 40 案);依賴集合 `unit-package` ②(wsemi 單檔六個)。
+
+### REC-24 輪內續跑與加派:寫入點之單一寫者、鎖與半檔(2026-12-12,使用端 Gitea #329 之修正輪)
+
+- **規則**:輪內續跑與加派(`cfg.resume === true` 才啟用;未設 ⇒ `explore` 不經 `src/loop/resume.mjs` 之任何寫入,計畫、summary、job 工作夾名〔`${輪名}_${pid}`〕與改前逐字同)之邏輯集中於 `src/loop/resume.mjs`(`explore.mjs` 只經 `makeRoundResume` 之工作階段呼叫);乾跑與 `opt.resume === false` 不接續、不結案、不寫任何續跑之檔。新增之寫入點各須回答「誰是單一寫者、鎖在哪、讀者會不會讀到半檔」(鐵則 5),全集如下:
+
+| 寫入點 | 寫者(單一寫者之依據) | 鎖 | 原語 / 半檔 |
+|---|---|---|---|
+| `rounds/rNNN/plan.json` 之 `resumable`(`{ v, tag, debt, genSeen, nTurning, genFp }`) | 開輪之 `explore`(輪夾為取號者獨有,REC-04);續跑只讀、不重寫 | 無(取號即獨占) | `writeJson`(原子) |
+| `rounds/rNNN/nodes/<id>.json`(完成紀錄) | 該節點之認領者(`commitRecord`;`putNode` 之後才寫 ⇒ 有此檔 = 已完成且已入樹;完成標記最後寫) | 無(認領之 CAS 在樹鎖內,REC-05) | `writeJson`(原子) |
+| `rounds/rNNN/resumed.json`(接續與結案之紀錄,陣列只增) | 接手者(`noteResumed`)或結案者(`abandonRoundsOf`);兩者之先後由樹鎖內之判定互斥:接手者於樹鎖內之 guard 起心跳並登記進行中,結案者於樹鎖內見心跳存活即略過;結案者先 ⇒ 接手者見 summary 即退 | **刻意不套 REC-01 之 `withLock`**:任一時刻只有一個寫者(上欄),讀 → 改 → 整檔重寫不會交錯;另加一把鎖會使結案者(已持樹鎖)多一層鎖序 | `writeJson`(原子);讀者 `readResumed` 嚴格讀(讀不到或非陣列 ⇒ 拋 `RSI_ROUND_UNREADABLE`,不以 `[]` 覆寫而失去歷史;接手與結案皆於任何寫入之前先驗,F17) |
+| `rounds/rNNN/add/<名>.json`(加派之請求) | `addToRoundOf` 之呼叫者;檔名 = `Date.now()` 之 36 進位定寬 9 碼 + `_` + wsemi `genID(8)`,互不相撞 ⇒ 每檔一個寫者 | 無 | `writeJson`(原子;暫存檔以 `.` 起首、`.tmp` 結尾,`isAddReq` 略過) |
+| `rounds/rNNN/add/<名>.result.json`(處理結果;`accepted` / `rejected` + `code` ∈ `ADD_CODES`) | 持有者之受理(`consume`,summary 之前)、持有者之輪末(`afterSummary` → `roundClosed`)、結案者(`roundAbandoned`,樹鎖內)、`addToRoundOf` 之寫後再查(見下列) | 無;`accepted` 只由持有者於 summary 之前寫;summary 之後之寫者只寫 `rejected` | `writeJson`(原子);**刻意不套**:`addToRoundOf` 之寫後再查(summary 已在 ⇒ 本請求可能錯過持有者之列舉)以 `fs.writeFileSync(…, { flag: 'wx' })` 寫 `roundClosed`——`wx` 保證不覆寫他方已寫之結果,原子改名做不到不覆寫;此檔只於 summary 之後出現,讀者(`acceptedAddsOf`)只讀開著之輪,窄窗內讀到半檔 ⇒ 拋 `RSI_ROUND_UNREADABLE`(不靜默當成空) |
+| `rounds/rNNN/summary.json`(結案,帶 `abandoned`) | 結案者(`abandonRoundsOf`,樹鎖內重判心跳與認領皆已死) | 樹鎖 | `writeJson`(原子);鍵與一般 summary 同,另帶 `abandoned` |
+
+- **存活判定**(心跳與認領共用 `livenessOf`;`resumableRoundOf`、接手、結案同一函數 ⇒ F3):pid 存活而其現行程序之啟動時刻晚於紀錄之時刻(心跳之 `beatAt`、認領之 `at`)逾 60 秒 ⇒ pid 被重用(含重開機)⇒ 不存活;啟動時刻以 wsemi `execProcessListSync` 查(只在 pid 存活時查,每次判定最多一次);查詢失敗 ⇒ 視為存活(保守:不接手可能存活之輪);本程序之 pid 以「該輪是否在本程序進行中」判。未用 `os.uptime()`:`src/` 之 node 內建模組清單與 `toolg/gDistRollup.mjs` 之 external 綁定(REC-18),改 toolg 不在範圍。
+- **結果碼與錯誤碼**:`ADD_CODES`(固定詞彙,`src/loop/resume.mjs` 匯出;`index.mjs` 之具名匯出不變)= `badRequest`、`invalidSpec`、`preGate`、`armsRestricted`、`armsUnavailable`、`childBlock`、`occupied`、`inPlan`、`excludeArm`、`admitError`、`roundClosed`、`roundAbandoned`;拋錯碼 `RSI_RESUME_OFF`、`RSI_BAD_ARG`、`RSI_ROUND_CLOSED`、`RSI_ADD_REJECTED`(帶 `reason` ∈ `ADD_CODES`)、`RSI_ROUND_UNREADABLE`、`RSI_ROUND_MISMATCH`;訊息為固定字樣,不回顯輸入之值(規格 K9)。加派之閘門(預檢與受理共用 `addCheckOf`):`validateSpec` → `gates.pre` → 本輪之臂限制(自 `plan.json.useArms` 重建;所選臂已不在目錄 ⇒ `armsUnavailable`)→ `childBlock`(REC-17,拋錯不擋;父為 root 不問)→ 已在本輪(`plan.json.items` ∪ 已受理之加派;先於占用)→ 樹上未占用;受理另經 `excludeArm`。
+- **盤點指令**:`git grep -nE --untracked "writeJson\(|fs\.writeFileSync\(" -- src/loop/resume.mjs`(站點全集 2026-12-12:`writeJson` 6 處〔`closeAddsOf`、`appendResumed`、`addToRoundOf` 之請求、結案之 summary、`commitRecord`、`consume`〕+ `fs.writeFileSync` 1 處〔`addToRoundOf` 之 `wx`,刻意不套〕;`plan.json.resumable` 在 `explore.mjs` 之計畫寫入內);`git grep -nE --untracked "Math\.random|from 'os'" -- src/loop/resume.mjs`(應為 0);`git grep -nE "resumeOn|ss\.\w+\(" -- src/loop/explore.mjs`(續跑之呼叫須皆經工作階段,且 `resumeOn` 為 false 時不寫)。新增寫入點時同輪補本表與 `unit-resumeFix` RF19 之計數。
+- **已知缺口(刻意不修,記於此)**:①結案之輪中,本程序或被重用之 pid 所持之 planned 認領,留待日後 `reclaimStale` 見 pid 已死才釋放;②`resumeClaims` 於 pid 存活時於樹鎖內查程序清單(Windows 約 1.5 秒);③結案時任一非末輪之開著之輪之 `plan.json` 損毀 ⇒ 拋(嚴格,不略過)。
+- **測試**:`unit-resume`(RS01 ~ RS11,功能本體)、`unit-resumeFix`(RF01 ~ RF19 與 RF02b:F1 ~ F7、Q1 ~ Q3、F9 ~ F11、F13 ~ F15、F17、結果碼全集、存活判定之邊界、spawn 之 tag 與 M085 未啟用逐字、REC-11 之推論、RF19 本條之站點計數;RF20 ~ RF27:外審所指之存活改法之補案——已受理而未跑之加派於續跑時併入、輪末到達之加派記 roundClosed、同毫秒加派之檔名、pid 重用之 60 秒寬限、非末輪心跳存活即不結案、結案前 resumed.json 讀不到即拋、接手時登記後拋錯之撤除、resumed.json 與 summary.resumed 同口徑;RF28 ~ RF37:變異存活之補案——暫停之回傳帶 reclaimed、接手時鎖內重判心跳、本程序 pid 之寬限含界、協定已改而重跑時不奪存活他程序之認領、resumed.json 之 skipped 只取 { id, why }、admitError 之 why 帶錯誤碼、peekResume 之 skipped 之 why、結案之 summary 之欠額與 ladderGe1、plan.json.resumable 之 nTurning / genFp、續跑之 items 帶 policy);修前紅以修正前之複本實跑(見該輪報告)。
 
 ## 站點全集與判準之補充
 
