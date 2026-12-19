@@ -24,7 +24,7 @@ import { makeTmp } from './tools/tmpdir.mjs'
 //  NI06 auto 之 deadlineAt:合法值(數字、數字字串、0、負數)行為不變,鉤子收轉換後之數字(K4;行為保持)
 //  NI05y auto 之 deadlineAt:有效數字而超出 Date 之表示範圍(-1e20)⇒ 不於探索之後拋 RangeError(dreamSkip.deadlineAt 為 null;外審所指,與修改前同缺陷)
 //  NI07 startHeartbeat 之 ms:交給 setInterval 之延遲恆在 [1000, 2147483647](Infinity / 超過 2147483647 原使 setInterval 以 1 毫秒觸發)
-//  NI08 runJobs 之 reclaimDays:有效數字(含數字字串、0、負數 ⇒ 不回收)照舊,其餘改用預設 7(true 原成 1 日、null 原成 0)
+//  NI08 runJobs 之 reclaimDays:有效數字(含數字字串、0、負數 ⇒ 不回收)照舊;給了而無效 ⇒ reject(舊夾不刪);null / 未給 ⇒ 7
 //  NI09 writeFileAtomic 之 retryMs:非負有效數字(含數字字串)照舊,其餘改用預設(NI09c 以假單調時鐘量嘗試次數,Infinity 等不得被當成不設限)
 //  NI10 cfg.dream.minIntervalMs:有效數字照舊,其餘視為 0 = 每輪做夢(Infinity 原使做夢永遠略過);僅正值才經同批互斥(NI10c 以持有租約證之)
 describe('數值與時限輸入之檢測(第 951 項⑤)', function () {
@@ -287,10 +287,30 @@ describe('數值與時限輸入之檢測(第 951 項⑤)', function () {
             assert.deepStrictEqual(await run('0'), ALL)
         })
 
-        it('NI08b 無效之 reclaimDays(true、null、空字串、0x5、abc、NaN、Infinity、物件…)⇒ 改用預設 7 日(原 true ⇒ 1 日而提早回收、null 與 \'\' ⇒ 0 而不回收)', async () => {
-            for (let v of [true, false, null, '', ' ', '0x5', 'abc', NaN, Infinity, -Infinity, '1e400', [], {}, [5], new Number(5)]) {
-                assert.deepStrictEqual(await run(v), DEFAULT7, `reclaimDays=${labelOf(v)} ⇒ 預設 7 日`)
+        it('NI08b 給了而無效之 reclaimDays(true、空字串、0x5、abc、NaN、Infinity、物件…)⇒ reject 固定訊息、舊夾皆不動、不寫標記;null ⇒ 預設 7 日', async () => {
+            let msg = { message: 'invalid opt.reclaimDays: must be a valid number' }
+            for (let v of [true, false, '', ' ', '0x5', 'abc', NaN, Infinity, -Infinity, '1e400', [], {}, [5], new Number(5)]) {
+                let s = setup()
+                await assert.rejects(runJobs([s.job], { mode: 'spawn', evaluatorModule: path.join(t.dir, 'unused.mjs'), workers: 1, tmpDir: s.dir, tag: 'z', keepDir: false, reclaimDays: v }), msg, `reclaimDays=${labelOf(v)}`)
+                assert.deepStrictEqual(AGES.map(([n]) => n).filter((n) => fs.existsSync(path.join(s.fdJobs, n))), ALL, `reclaimDays=${labelOf(v)}:舊夾不得刪`)
+                assert.deepStrictEqual(fs.readdirSync(path.join(s.fdJobs, 'z')), ['out_w0.jsonl'], `reclaimDays=${labelOf(v)}:拒絕先於寫入`)
             }
+            assert.deepStrictEqual(await run(null), DEFAULT7, 'null ⇒ 預設 7 日')
+        })
+
+        it('NI08c 拒絕與模式 / keepDir / job 數無關:keepDir 預設、inProcess、空 job 皆 reject 而不呼叫評估器、不建工作夾', async () => {
+            let msg = { message: 'invalid opt.reclaimDays: must be a valid number' }
+            let dir = path.join(t.dir, `rc${c++}`)
+            let calls = 0
+            let evaluate = async () => {
+                calls++
+                return {}
+            }
+            let job = { id: 'a', spec: P(1, 1) }
+            await assert.rejects(runJobs([job], { mode: 'spawn', evaluatorModule: path.join(t.dir, 'unused.mjs'), workers: 1, tmpDir: dir, tag: 'z', reclaimDays: 'abc' }), msg, 'keepDir 預設')
+            await assert.rejects(runJobs([job], { mode: 'inProcess', evaluate, reclaimDays: 'abc' }), msg, 'inProcess')
+            await assert.rejects(runJobs([], { reclaimDays: 'abc' }), msg, '空 job')
+            assert.deepStrictEqual([calls, fs.existsSync(dir)], [0, false])
         })
     })
 

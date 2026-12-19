@@ -17,7 +17,7 @@ import { withLock } from './core/lock.mjs'
 import { acquireSlots, tryAcquireSlots, releaseSlots, slotsInUse, slotsStatus, reclaimDeadSlots, slotAuxOf, pidAlive } from './core/slots.mjs'
 import { HOOK_FAIL_HEAD, hookFailureOf } from './core/hookResult.mjs'
 import { assertWriteRoot, writeRootsOf } from './core/writeRoot.mjs'
-import { budgetOf } from './core/optNum.mjs'
+import { budgetOf, strictNumOr } from './core/optNum.mjs'
 import { makeStore, STATUS, OCCUPIED, FRONTIER_BLOCKED } from './tree/store.mjs'
 import { makeView, checkPolicySource, omitMask, policyViewOfNode } from './tree/view.mjs'
 import { makeNode, rescore } from './tree/node.mjs'
@@ -78,9 +78,11 @@ export const DEFAULT_BUDGET = { arms: 8, novelty: 2, global: 0, workers: 4, maxG
 export const CFG_KEYS = ['root', 'domain', 'budget', 'claims', 'dream', 'policyDev', 'slots', 'runner', 'maintenance', 'tmpDir', 'strictDomain', 'frontier', 'generation', 'aliasPre', 'turning', 'beforeWrite', 'evidenceKeys', 'arms', 'governance', 'resume']
 let warnedUnknown = new Set()
 let warnOnce = (key, msg) => { if (!warnedUnknown.has(key)) { warnedUnknown.add(key); console.warn(msg) } }
+//決定刪除或回收時機之 cfg 鍵(跨套件規格〈輸入參數之檢測機制〉§11):給了而無效 ⇒ fatal(組裝期即拒, 先於任何輪夾之建立與任何刪除);未給 / null = 預設;值域與各使用點同
+const DELETE_TIMING_CFG = [['claims.staleMs', { use: 'nonnegative' }], ['generation.ttlMs', { use: 'nonnegative' }], ['generation.heartbeatStaleMs', { gt: 0 }], ['policyDev.ttlMs', { use: 'nonnegative' }], ['runner.reclaimDays', {}]]
 //cfg 檢查(純函式;createRsi 據以警告 / strictDomain 拋錯):→ { unknown:[鍵], notes:[{ key, msg }] }
 /**
- * cfg 檢查(純函式;createRsi 據以警告或拋錯):未知頂層鍵、有 cfg.dream 而未設 targetLadder 之提示、evidenceKeys 型別、cfg.arms 與 cfg.governance 之形(fatal)
+ * cfg 檢查(純函式;createRsi 據以警告或拋錯):未知頂層鍵、有 cfg.dream 而未設 targetLadder 之提示、evidenceKeys 型別、cfg.arms 與 cfg.governance 之形(fatal)、決定刪除或回收時機之鍵(claims.staleMs、generation.ttlMs、generation.heartbeatStaleMs、policyDev.ttlMs、runner.reclaimDays)給了而無效(fatal)
  *
  * @param {Object} [cfg={}] 輸入 createRsi 之設定
  * @returns {Object} 回傳 { unknown:Array(未知鍵), notes:Array([{ key, msg, fatal? }]) }
@@ -102,6 +104,14 @@ export let checkCfg = (cfg = {}) => {
     for (let e of checkArmsCfg(cfg.arms).errors) { notes.push({ key: 'cfg.arms', msg: `createRsi: ${e}`, fatal: true }) }
     //治理之 cfg 形(2026-11-14):未知鍵 / 型別不符 ⇒ fatal
     for (let e of checkGovernanceCfg(cfg.governance).errors) { notes.push({ key: 'cfg.governance', msg: `createRsi: ${e}`, fatal: true }) }
+    for (let [key, rule] of DELETE_TIMING_CFG) {
+        try {
+            strictNumOr(get(cfg, key), null, `cfg.${key}`, rule)
+        }
+        catch (e) {
+            notes.push({ key: `cfg.${key}`, msg: `createRsi: ${e.message}`, fatal: true })
+        }
+    }
     return { unknown, notes }
 }
 

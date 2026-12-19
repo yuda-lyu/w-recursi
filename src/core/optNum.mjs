@@ -4,6 +4,7 @@ import isenum from 'wsemi/src/isenum.mjs'
 
 //選配數值設定之取值(規則帳本〈設定鍵之無效值處置〉):檢測之值即使用之值 ——
 //  經 wsemi iseint / isenum(數字或十進位數字字串, 含值域 opt)判為有效 ⇒ 取轉換後之數字;其餘(未給、null、''、NaN、Infinity、true、'0x10'、超出值域)⇒ 預設
+//  例外:決定刪除或回收時機之鍵用 strictNumOr —— 給了而無效即拒(未給 / null 仍取預設;跨套件規格〈輸入參數之檢測機制〉§11)
 //  使用端不得以 `||`(把有效之 0 換掉)或展開預設物件(明示 undefined 會蓋掉預設)代替
 
 /**
@@ -32,6 +33,34 @@ export let intOr = (v, def, opt = {}) => (iseint(v, opt) ? Number(v) : def)
  */
 export let numOr = (v, def, opt = {}) => (isenum(v, opt) ? Number(v) : def)
 
+/**
+ * 決定刪除或回收時機之設定(保留天數、逾時回收之毫秒數、心跳失效判定等):未給(undefined / null)⇒ 預設;給了而非有效 ⇒ 拋固定訊息(不回顯給定之值)。
+ * 有效者之判定與 numOr 相同;呼叫端須於任何刪除之前呼叫(改用預設會以較短之保留期刪掉使用端想保留之資料)
+ *
+ * @param {*} v 輸入值
+ * @param {*} def 輸入預設值(v 未給時回傳)
+ * @param {String} name 輸入拋錯訊息之名稱(如 'opt.days'、'cfg.claims.staleMs')
+ * @param {Object} [opt={}] 輸入 isenum 之選項:{ use:'nonnegative' } 非負、{ gt:0 } 正、未給 = 任意有效數字
+ * @returns {*} 回傳數字或預設值
+ * @throws {Error} 給了而非有效時拋出
+ * @example
+ * console.log(strictNumOr('1.5', 2, 'opt.x'), strictNumOr(null, 2, 'opt.x'), strictNumOr(0, 2, 'opt.x', { use: 'nonnegative' }))
+ * // => 1.5 2 0
+ *
+ * try { strictNumOr(-1, 2, 'opt.x', { use: 'nonnegative' }) } catch (e) { console.log(e.message) }
+ * // => invalid opt.x: must be a non-negative number
+ */
+export let strictNumOr = (v, def, name, opt = {}) => {
+    if (v === undefined || v === null) {
+        return def
+    }
+    if (!isenum(v, opt)) {
+        let kind = opt.use === 'nonnegative' ? 'non-negative' : (opt.gt === 0 ? 'positive' : 'valid')
+        throw new Error(`invalid ${name}: must be a ${kind} number`)
+    }
+    return Number(v)
+}
+
 //預算鍵之下限(cfg.budget 與 explore 之單次覆寫共用):臂數類為非負整數;行程數類為正整數
 const BUDGET_MIN = { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 }
 
@@ -53,4 +82,4 @@ export let budgetOf = (base, over = null) => {
     return out
 }
 
-export default { intOr, numOr, budgetOf }
+export default { intOr, numOr, strictNumOr, budgetOf }

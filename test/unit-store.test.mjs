@@ -133,4 +133,36 @@ describe('tree/store:節點 / 認領 / 回收 / 前緣 / lore', function () {
         assert.equal(_.uniq(rows.map((r) => r.id)).length, 30)
         assert(!fs.existsSync(path.join(root, 'tree', '.lock_tree')))
     })
+    it('claims.staleMs 未給 = 2 小時:無 pid 之認領恰 2 小時不回收、多 1 ms 回收;回收保留原 notes 並記 stale { was, claim, at }(2026-12-19)', () => {
+        let p2 = makePaths(path.join(t.dir, 'bound'))
+        p2.ensure()
+        let s = makeStore({ paths: p2, domain }) //claims.staleMs 未給 = 預設
+        let realNow = Date.now
+        let T = realNow()
+        //認領後改為無 pid 之舊紀錄, 認領時刻 = T - ageMs
+        let claimAged = (id, x, ageMs) => {
+            s.claimNodes([{ id, spec: P(x, x) }], { round: 1, by: 'me' })
+            let node = s.getNode(id)
+            node.claim.pid = null
+            node.claim.at = new Date(T - ageMs).toISOString()
+            node.notes = { keep: id }
+            s.putNode(node)
+        }
+        claimAged('e1', 21, 2 * 3600000)
+        claimAged('e2', 22, 2 * 3600000 + 1)
+        try {
+            //只有 tree/store.mjs 之判定取凍結之時刻(年齡為精確值), 鎖之等待仍用實時
+            Date.now = () => (/tree\/store\.mjs/.test(new Error().stack.split('\n')[2]) ? T : realNow())
+            assert.deepStrictEqual(s.reclaimStale(), ['e2'])
+        }
+        finally {
+            Date.now = realNow
+        }
+        assert.strictEqual(s.getNode('e1').status, STATUS.PLANNED)
+        let n = s.getNode('e2')
+        assert.strictEqual(n.status, STATUS.STALE)
+        assert.strictEqual(n.claim, null)
+        assert.deepStrictEqual([n.notes.keep, n.notes.stale.was, n.notes.stale.claim.by], ['e2', STATUS.PLANNED, 'me'])
+        assert.ok(/^\d{4}-\d\d-\d\dT/.test(n.notes.stale.at), `stale.at=${n.notes.stale.at}`)
+    })
 })

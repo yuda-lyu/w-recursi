@@ -447,20 +447,49 @@ describe('輪內續跑之修正(rs1089b:F1–F17、Q1–Q3)', function () {
         finally { await c.kill() }
     })
 
-    it('RF38 存活判定之 generation.heartbeatStaleMs 無效 ⇒ 2 小時:5 秒前之心跳仍視為存活(不接手)', async function () {
+    it('RF38 存活判定之 generation.heartbeatStaleMs:null ⇒ 2 小時(5 秒前之心跳不接手);給了而無效 ⇒ 組裝期拒絕, 組裝後改壞者判定時拒絕且不接手', async function () {
         let { root, fpLog } = dirs('rf38')
         let { r, pendIds } = await paused(root, fpLog)
         let c = await liveChild()
         let fpHb = path.join(fdOf(root, 2), '.alive.json')
+        let msg = 'invalid cfg.generation.heartbeatStaleMs: must be a positive number'
         try {
             //認領無 pid ⇒ 已死:可否接續只看心跳
             setClaims(r, pendIds, { pid: null, at: new Date().toISOString() })
-            for (let v of [null, '', 0, -1]) {
-                fs.writeFileSync(fpHb, JSON.stringify({ pid: c.pid, beatAt: new Date(Date.now() - 5000).toISOString() }))
+            fs.writeFileSync(fpHb, JSON.stringify({ pid: c.pid, beatAt: new Date(Date.now() - 5000).toISOString() }))
+            for (let v of [null, undefined]) {
                 let x = mkRsi(root, fpLog, { extra: { generation: { heartbeatStaleMs: v } } })
-                assert.strictEqual(x.resumableRound(), null, `heartbeatStaleMs=${JSON.stringify(v)}:心跳存活 ⇒ 不可接續`)
+                assert.strictEqual(x.resumableRound(), null, `heartbeatStaleMs=${v}:心跳存活 ⇒ 不可接續`)
             }
-            //對照:有效值照用(1 毫秒為有效之上限)⇒ 5 秒前之心跳停滯 ⇒ 可接續
+            //null = 預設 2 小時之邊界(以固定之 Date.now 判):心跳年齡恰 2 小時 ⇒ 存活;多 1 ms ⇒ 停滯而可接續
+            let beatAt = new Date().toISOString()
+            fs.writeFileSync(fpHb, JSON.stringify({ pid: c.pid, beatAt }))
+            let y = mkRsi(root, fpLog, { extra: { generation: { heartbeatStaleMs: null } } })
+            let real = Date.now
+            try {
+                Date.now = () => Date.parse(beatAt) + 7200000
+                assert.strictEqual(y.resumableRound(), null, '恰 2 小時 ⇒ 存活')
+                Date.now = () => Date.parse(beatAt) + 7200001
+                assert.ok(y.resumableRound(), '多 1 ms ⇒ 停滯而可接續')
+            }
+            finally {
+                Date.now = real
+            }
+            for (let v of ['', 0, -1, 'abc']) {
+                assert.throws(() => mkRsi(root, fpLog, { extra: { generation: { heartbeatStaleMs: v } } }), { message: `createRsi: ${msg}` }, `heartbeatStaleMs=${JSON.stringify(v)}`)
+            }
+            //心跳停 3 小時(有效值下可接續)而組裝後之值改壞 ⇒ 判定拒絕;認領與輪之紀錄不動
+            fs.writeFileSync(fpHb, JSON.stringify({ pid: c.pid, beatAt: new Date(Date.now() - 3 * 3600000).toISOString() }))
+            let x = mkRsi(root, fpLog)
+            x.cfg.generation = { heartbeatStaleMs: -1 }
+            let claimsBefore = pendIds.map((id) => JSON.stringify(x.store.getNode(id).claim))
+            assert.throws(() => x.resumableRound(), { message: msg })
+            assert.throws(() => x.lastRound(), { message: msg })
+            await assert.rejects(x.explore({ by: 'bad' }), { message: msg })
+            assert.deepStrictEqual([pendIds.map((id) => JSON.stringify(x.store.getNode(id).claim)), fs.existsSync(path.join(fdOf(root, 2), 'summary.json')), recsOf(root, 2).length], [claimsBefore, false, 1], '拒絕時不接手、不結案、不執行')
+            x.cfg.generation = { heartbeatStaleMs: null }
+            assert.ok(x.resumableRound(), '對照:有效之值下該輪可接續(上列之拒絕確實擋住了接手)')
+            //有效值照用(1 毫秒)⇒ 5 秒前之心跳停滯 ⇒ 可接續
             fs.writeFileSync(fpHb, JSON.stringify({ pid: c.pid, beatAt: new Date(Date.now() - 5000).toISOString() }))
             assert.ok(mkRsi(root, fpLog, { extra: { generation: { heartbeatStaleMs: 1 } } }).resumableRound(), 'heartbeatStaleMs=1:心跳停滯 ⇒ 可接續')
         }

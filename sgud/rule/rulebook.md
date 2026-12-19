@@ -192,10 +192,11 @@
 - **末輪狀態之唯讀判定**(2026-12-19):`rsi.lastRound()`(`lastRoundOf`)與 `resumableRoundOf` 共用同一判定序 `lastStateOf` ⇒ 二者一致;`resumableRoundOf` 之語意不變。
 - **測試**:`unit-resume`(RS01 ~ RS11,功能本體)、`unit-resumeFix`(RF38 ~ RF45 與 RF39b:2026-12-19 之續跑報告臂數與各欄取數、已結束輪之未處理加派(讀不到加派夾時警告)、`lastRound`、`ADD_CODE_TEXT`、`heartbeatStaleMs` 之無效值、`genSeen`;RF01 ~ RF19 與 RF02b:F1 ~ F7、Q1 ~ Q3、F9 ~ F11、F13 ~ F15、F17、結果碼全集、存活判定之邊界、spawn 之 tag 與 M085 未啟用逐字、REC-11 之推論、RF19 本條之站點計數;RF20 ~ RF27:外審所指之存活改法之補案——已受理而未跑之加派於續跑時併入、輪末到達之加派記 roundClosed、同毫秒加派之檔名、pid 重用之 60 秒寬限、非末輪心跳存活即不結案、結案前 resumed.json 讀不到即拋、接手時登記後拋錯之撤除、resumed.json 與 summary.resumed 同口徑;RF28 ~ RF37:變異存活之補案——暫停之回傳帶 reclaimed、接手時鎖內重判心跳、本程序 pid 之寬限含界、協定已改而重跑時不奪存活他程序之認領、resumed.json 之 skipped 只取 { id, why }、admitError 之 why 帶錯誤碼、peekResume 之 skipped 之 why、結案之 summary 之欠額與 ladderGe1、plan.json.resumable 之 nTurning / genFp、續跑之 items 帶 policy);修前紅以修正前之複本實跑(見該輪報告)。
 
-### REC-25 設定鍵之無效值處置:選配數值鍵退回預設,刪除與寫入目標從嚴(2026-12-19)
+### REC-25 設定鍵之無效值處置:選配數值鍵退回預設,決定刪除或回收時機之鍵與刪除、寫入目標從嚴(2026-12-19)
 
-- **規則**:凡自 `cfg`、函式選項或單次覆寫讀入之**數值**設定,一律經 `core/optNum.mjs` 之 `intOr`(整數,wsemi `iseint`)/ `numOr`(數值,wsemi `isenum`)/ `budgetOf`(預算鍵)取值:**檢測之值即使用之值**;無效(未給、`null`、`''`、`NaN`、`Infinity`、布林、`'0x10'`、超出值域)⇒ 該鍵之預設(可由呼叫端以選項覆寫者維持可覆寫)。不得以 `||`(換掉有效之 0)、展開預設物件(明示 `undefined` 蓋掉預設)或 `get(o, k, 預設)`(只處理未給)代替。
-- **刪除與寫入目標從嚴**:決定刪什麼、寫到哪裡之參數(`reclaimJobDirs` 之 `opt` / `logDir` / `exclude`、spawn 模式之 `runJobs` `tag`)**給了而不合即拋錯,於任何寫入與刪除之前**;決定刪多少之範圍鍵(`days`)無效退回最保守之預設 7(不退成 0)。`opt` 為 `null` / 未給 = 全部預設。訊息採 `invalid <名>: must be <種類>`,不回顯所給之值(規格〈輸入參數之檢測機制〉V19、V20)。
+- **規則**:凡自 `cfg`、函式選項或單次覆寫讀入之**數值**設定,一律經 `core/optNum.mjs` 之 `intOr`(整數,wsemi `iseint`)/ `numOr`(數值,wsemi `isenum`)/ `budgetOf`(預算鍵)取值:**檢測之值即使用之值**;無效(未給、`null`、`''`、`NaN`、`Infinity`、布林、`'0x10'`、超出值域)⇒ 該鍵之預設(可由呼叫端以選項覆寫者維持可覆寫)。不得以 `||`(換掉有效之 0)、展開預設物件(明示 `undefined` 蓋掉預設)或 `get(o, k, 預設)`(只處理未給)代替。**下一條之時機鍵除外。**
+- **決定刪除或回收時機之鍵從嚴**(規格〈輸入參數之檢測機制〉§11〈決定刪除時機之 opt 比照〉):其值決定何時刪除或回收資料(保留天數、逾時回收之毫秒數、心跳失效判定、標記逾期)者,一律經 `strictNumOr`:`null` / 未給 ⇒ 預設;**給了而無效 ⇒ 拋 `invalid <名>: must be a <valid / positive / non-negative> number`**(不回顯,先於任何寫入與刪除);`createRsi` 組裝期另以 `DELETE_TIMING_CFG` 列 `cfg` 之鍵為 fatal(`createRsi: invalid cfg.<節>.<鍵>: …`,先於建立狀態根)。判定「屬」之準則:值給錯時改用預設會使資料以較使用端所想為短之保留期被刪 / 被接手;只影響輪詢間隔、重試間隔、等待上限、顯示者不屬(仍依上一條)。
+- **刪除與寫入目標從嚴**:決定刪什麼、寫到哪裡之參數(`reclaimJobDirs` 之 `opt` / `logDir` / `exclude`、spawn 模式之 `runJobs` `tag`)**給了而不合即拋錯,於任何寫入與刪除之前**。`opt` 為 `null` / 未給 = 全部預設。訊息採 `invalid <名>: must be <種類>`,不回顯所給之值(規格〈輸入參數之檢測機制〉V19、V20)。
 - **why**:`get(cfg, k, 預設)` 與展開預設只處理「未給」;`'abc'` / `null` / `-1` 流入比較後恆偽或恆真:`reclaimJobDirs` 之 `days` 為 `'abc'`、`NaN`、`''`、`null`、`-1` 時刪掉剛寫入之工作夾;`heartbeatStaleMs` 為 `null` 時一切心跳判為停滯而由第二個行程重跑同一輪;`withLock` 之 `staleMs` 為 `0` 時奪走存活持有者之鎖;`tag` 為 `''` / `'..'` 時 `commit()` 刪掉整個 jobs / tmp 夾。
 - **站點全集與處置(2026-12-19;自 `src/` 之設定讀取點盤點)**:
 
@@ -204,23 +205,34 @@
 | `cfg.budget.*`(`arms` `novelty` `global` `rounds` 非負整數;`workers` `maxGlobalWorkers` 正整數)與 `explore(opt)` 之單次覆寫 | `index.mjs`、`loop/explore.mjs`(`budgetOf`) | 覆寫 ⇒ 預設預算;`cfg.budget` ⇒ 引擎預設 |
 | `runJobs` 之 `workers`、`expandMs`(大於 0 之計時值)、`slots.max`、`slots.timeoutMs`(大於 0) | `eval/runner.mjs` | 4、5000、8、3600000 |
 | `runJobs` 之 `tag`(spawn) | `eval/runner.mjs` | 未給(`undefined`)⇒ 預設;給了而非 jobs 夾之下層 ⇒ 拋 |
-| `reclaimJobDirs` 之 `days`;`opt` / `logDir` / `exclude` | `eval/runner.mjs` | 7;拋錯不刪 |
-| `acquireSlots` 之 `minWant`、`timeoutMs`、`waitLogMs`;`maxOfDir` 之 `dflt`;`slotsInUse` / `slotsStatus` / `reclaimDeadSlots` 之 `max`、`slotsStatus` 之 `staleMs` | `core/slots.mjs` | 1、3600000、60000;8;8、6 小時 |
-| `withLock` 之 `timeoutMs`(非負)、`staleMs`、`waitLogMs`(大於 0) | `core/lock.mjs` | 120000、300000、10000 |
-| `cfg.claims.staleMs`(非負)、`reclaimStale(opt.staleMs)`、`cfg.frontier.maxRetries`(非負整數) | `tree/store.mjs` | 2 小時、`claims.staleMs`、2 |
-| `cfg.generation` 之 `ttlMs`、`escalateRounds`、`heartbeatStaleMs` | `loop/generation.mjs`、`loop/resume.mjs` | 24 小時、3、`HEARTBEAT_STALE_MS` |
-| `cfg.policyDev` 之 `minRounds`、`ttlMs` | `loop/policyDev.mjs` | 3、24 小時 |
+| `reclaimJobDirs` 之 `opt` / `logDir` / `exclude` | `eval/runner.mjs` | 拋錯不刪 |
+| **時機鍵** `reclaimJobDirs` 之 `days`(非負) | `eval/runner.mjs` | 拋錯不刪(`null` / 未給 = 7) |
+| **時機鍵** `runJobs` 之 `reclaimDays`(任何有效數字;0 與負數 = 不回收) | `eval/runner.mjs`(函式開頭, 先於寫入) | reject(`null` / 未給 = 7) |
+| **時機鍵** `withLock` 之 `staleMs`(大於 0) | `core/lock.mjs`(建鎖夾之前) | 拋錯(`null` / 未給 = 300000) |
+| **時機鍵** `cfg.claims.staleMs`(非負;`makeStore` 之 `claims.staleMs`)、`reclaimStale(opt.staleMs)`(非負) | `tree/store.mjs`(`reclaimStale` 於取樹鎖之前) | 拋錯(`null` / 未給 = 2 小時;實例值) |
+| **時機鍵** `cfg.generation.ttlMs`(非負;逾期標記被覆寫)、`cfg.generation.heartbeatStaleMs`(大於 0)、`markerStale` 之 `opt.heartbeatStaleMs` | `loop/generation.mjs`、`loop/resume.mjs`(`hbLiveOf`) | 拋錯(`null` / 未給 = 24 小時、`HEARTBEAT_STALE_MS`) |
+| **時機鍵** 策略開發之 `ttlMs`(非負;逾期請求被覆寫):`cfg.policyDev.ttlMs` 與 `policyDevCheck` 之 `opt.ttlMs` | `loop/policyDev.mjs` | 拋錯不寫(`null` / 未給 = 24 小時) |
+| **時機鍵之組裝期檢查** `cfg.claims.staleMs`、`cfg.generation.ttlMs` / `heartbeatStaleMs`、`cfg.policyDev.ttlMs`、`cfg.runner.reclaimDays` | `index.mjs`(`DELETE_TIMING_CFG`、`checkCfg`) | fatal ⇒ `createRsi` 拋 |
+| `acquireSlots` 之 `minWant`、`timeoutMs`、`waitLogMs`;`maxOfDir` 之 `dflt`;`slotsInUse` / `slotsStatus` / `reclaimDeadSlots` 之 `max`、`slotsStatus` 之 `staleMs`(只供顯示) | `core/slots.mjs` | 1、3600000、60000;8;8、6 小時 |
+| `withLock` 之 `timeoutMs`(非負)、`waitLogMs`(大於 0) | `core/lock.mjs` | 120000、10000 |
+| `cfg.frontier.maxRetries`(非負整數) | `tree/store.mjs` | 2 |
+| `cfg.generation.escalateRounds` | `loop/generation.mjs` | 3 |
+| `cfg.policyDev.minRounds` | `loop/policyDev.mjs` | 3 |
 | `cfg.turning` 之 `minGain`(非負;負值 = 值域外)、`topParents`、`maxProposals`(非負整數) | `search/turning.mjs` | 0.05、6、10 |
 | `cfg.arms.defaults` 之 `requireReopenFor`、`maxCompose`、`menuTitle`;`compose(…, max)` | `search/arms.mjs` | `ARMS_DEFAULTS` |
 | `cfg.dream` / `dream(opt)` / `simulate` / `evaluatePolicy` 之 `rounds` `arms` `novelty` `global` `minGlobal`(非負整數)、`lambda` `mu` `targetLadder`(非負)、`defaultReplays`(非負或 `'visibleMedian'`)| `sim/replay.mjs`(`cleanSimOpt`)、`sim/dream.mjs` | 無效鍵移除 ⇒ 沿用下一層,最終 `DEFAULT_SIM` |
 | `accept` 之 `margin`、`floor`(非負) | `sim/replay.mjs` | 0.05、0.9 |
 | 持有者檔之 pid(`ownerOfLine`、`markerPidOf`)| `core/proc.mjs`、`loop/generation.mjs` | `iseint`;不合 ⇒ 視同無 pid |
-| 既有(REC-23)`runner.reclaimDays`、`dream.minIntervalMs`、`generation.heartbeatMs`、`runJobs.pullMs`、`writeFileAtomic.retryMs`、`frontier.maxTransient`、命令列 `int` / `num` | 各該站 | 見 REC-23 |
+| 既有(REC-23)`dream.minIntervalMs`、`generation.heartbeatMs`、`runJobs.pullMs`、`writeFileAtomic.retryMs`、`frontier.maxTransient`、命令列 `int` / `num`(`--stale-ms` 為非負整數, 給了而無效 ⇒ exit 2) | 各該站 | 見 REC-23 |
 
-- **刻意不套**(與理由):`status` 之 `top`、`policySourcesOf` 之 `maxFiles`(呼叫端傳入之顯示 / 上限值,無刪除或重跑後果);布林開關(`=== true` / `!== false` 嚴格比對,非布林即取預設行為);`claimFrontier` / `releaseFrontier` 之狀態字串與 `putNode` 之 `skipIfStatus`(詞彙比對);領域鉤子之回傳;`checkCounts` 之必填參數(缺即拋);`slots.staleMs`(`acquireSlots` 不以逾時判死,只用於 `slotsStatus` 之顯示,該處已套);`runner.logDir` 於 `runJobs` 內沿用 `O.logDir || null`(`reclaimJobDirs` 直接呼叫者從嚴);`cfg.governance`(型別不符組裝期拋錯,REC-21);`cfg.arms.use` / `cfg.evidenceKeys`(組裝期已檢);亂碼仍用 `Math.random().toString(36)` 而未換 wsemi `genID`(標記 / 暫存名之長度與字元集為既有檔名契約,`RE_RUNNER_FILE` 等以之比對)。
+- **刻意不套**(與理由):`status` 之 `top`、`policySourcesOf` 之 `maxFiles`(呼叫端傳入之顯示 / 上限值,無刪除或重跑後果);布林開關(`=== true` / `!== false` 嚴格比對,非布林即取預設行為);`claimFrontier` / `releaseFrontier` 之狀態字串與 `putNode` 之 `skipIfStatus`(詞彙比對);領域鉤子之回傳;`checkCounts` 之必填參數(缺即拋);`slots.staleMs`(`cfg.slots.staleMs` / `runJobs` 之 `slots.staleMs`:`acquireSlots` 無此參數,不以逾時判死;只 `slotsStatus` 之顯示用其自身之 `staleMs`)——**不屬時機鍵**;`keepDir`(只有字面 `false` 才刪,無效值停在保留側);`timeoutMs`(等待上限,逾時拋錯而不刪)、`waitLogMs`、`pullMs`、`expandMs`、`retryMs`、`heartbeatMs`(寫入間隔)、`dream.minIntervalMs`(略過做夢)、`frontier.maxRetries` / `maxTransient`(改狀態為 blocked,不刪)、`escalateRounds`、`policyDev.minRounds`、`accept` 之 `margin` / `floor`、預算 / 轉折 / 臂目錄 / 模擬之鍵——**不屬時機鍵**;`runner.logDir` 於 `runJobs` 內沿用 `O.logDir || null`(`reclaimJobDirs` 直接呼叫者從嚴);`cfg.governance`(型別不符組裝期拋錯,REC-21);`cfg.arms.use` / `cfg.evidenceKeys`(組裝期已檢);亂碼仍用 `Math.random().toString(36)` 而未換 wsemi `genID`(標記 / 暫存名之長度與字元集為既有檔名契約,`RE_RUNNER_FILE` 等以之比對)。
 - **行程 pid 之字串形**:`ownerOfLine` / `markerPidOf` 改 `iseint` 後,十六進位字串(`'0x10'`)等不再當 pid(改前 `Number()` 收下)。
-- **盤點指令**:`git grep -nE "get\(\s*(rsi\.)?cfg\b|cfg\??\.[a-zA-Z]|get\(\s*claims\b|rsi\.budget\b" -- src`(cfg 之讀取點);`git grep -nE "\bopt\??\.[a-zA-Z]|\bO\.[a-zA-Z]|get\(\s*opt\b" -- src`(函式選項之讀取點);`git grep -nE "intOr\(|numOr\(|budgetOf\(|cleanSimOpt\(" -- src`(已套之站點)。新增數值設定時:先取值再用,並同輪補本表與 `unit-cfgInvalid`。
-- **測試**:`unit-cfgInvalid`(CI01 ~ CI16:各類鍵之無效值 ⇒ 預設或拋錯,皆含合法值之行為不變對照;`reclaimJobDirs` 之 `days` 無效時剛寫入之工作夾仍在)、`unit-runnerQueue`(`onTrace` 事件同步)、`unit-numInput`(REC-23)。
+- **盤點指令**:`git grep -nE "get\(\s*(rsi\.)?cfg\b|cfg\??\.[a-zA-Z]|get\(\s*claims\b|rsi\.budget\b" -- src`(cfg 之讀取點);`git grep -nE "\bopt\??\.[a-zA-Z]|\bO\.[a-zA-Z]|get\(\s*opt\b" -- src`(函式選項之讀取點);`git grep -nE "intOr\(|numOr\(|strictNumOr\(|budgetOf\(|cleanSimOpt\(" -- src`(已套之站點);`git grep -nE "^[^*/]*strictNumOr\(" -- src`(時機鍵之站點,2026-12-19 實跑 10 列 / 11 次呼叫:`lock` 1、`runner` 2、`index` 1、`generation` 2 列 3 次、`policyDev` 1、`resume` 1、`store` 2)。新增數值設定時:先取值再用,先判是否屬時機鍵(屬 ⇒ `strictNumOr`;若為 `cfg` 鍵並加入 `DELETE_TIMING_CFG`),並同輪補本表與 `unit-cfgInvalid`。
+- **測試**:`unit-cfgInvalid`(CI01 ~ CI18:各類鍵之無效值 ⇒ 預設或拋錯,皆含合法值之行為不變對照;時機鍵無效時工作目錄內預置之應刪資料仍在;CI17 組裝期拒絕;CI18 時機鍵預設值之邊界)、`unit-resumeFix`(RF38:`heartbeatStaleMs`)、`unit-runnerQueue`(`onTrace` 事件同步)、`unit-numInput`(REC-23;NI08b / NI08c:`reclaimDays`)。
+
+#### 變更紀錄
+
+- 2026-12-19(第 1373 項):決定刪除或回收時機之鍵(上表「時機鍵」各列)由「無效 ⇒ 預設」改為「給了而無效 ⇒ 拒」(1.0.61 為「無效取預設」);新增 `core/optNum.mjs` 之 `strictNumOr`、`index.mjs` 之 `DELETE_TIMING_CFG`;上表原列 `reclaimJobDirs` 之 `days` ⇒ 7、`withLock` 之 `staleMs` ⇒ 300000、`claims.staleMs` / `reclaimStale` ⇒ 預設、`generation` / `policyDev` 之 `ttlMs` 與 `heartbeatStaleMs` ⇒ 預設者隨之更正。
 
 ## 站點全集與判準之補充
 

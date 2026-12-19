@@ -434,4 +434,31 @@ describe('core/lock:跨程序寫入鎖', function () {
         assert(fs.existsSync(fd), '他方之鎖保留')
         fs.rmSync(fd, { recursive: true, force: true })
     })
+    it('staleMs 未給 / null ⇒ 預設 300000:存活持有者持鎖恰 300000 ms 不回收(逾時),多 1 ms 即回收(2026-12-19)', () => {
+        //死鎖判定(judgeLock)內之 Date.now 凍結於 T, 使持有者之年齡為精確值;等待之逾時仍用實時
+        let realNow = Date.now
+        let T = realNow()
+        let i = 0
+        try {
+            Date.now = () => (/judgeLock/.test(new Error().stack) ? T : realNow())
+            for (let v of [undefined, null]) {
+                for (let [age, reclaimed] of [[300000, false], [300001, true]]) {
+                    let dir = path.join(t.dir, `def${i++}`)
+                    let fd = path.join(dir, '.lock_k')
+                    fs.mkdirSync(fd, { recursive: true })
+                    fs.writeFileSync(ownerFp(fd), `${process.pid} ${new Date(T - age).toISOString()} other`)
+                    let act = () => withLock(() => 'in', { dir, name: 'k', staleMs: v, timeoutMs: 150 })
+                    if (reclaimed) {
+                        assert.strictEqual(act(), 'in', `staleMs=${v} age=${age}`)
+                    }
+                    else {
+                        assert.throws(act, /逾時/, `staleMs=${v} age=${age}`)
+                    }
+                }
+            }
+        }
+        finally {
+            Date.now = realNow
+        }
+    })
 })

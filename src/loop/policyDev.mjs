@@ -7,7 +7,7 @@ import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson } from '../core/jsonl.mjs'
 import { nowIso } from '../core/canonical.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
-import { intOr, numOr } from '../core/optNum.mjs'
+import { intOr, strictNumOr } from '../core/optNum.mjs'
 
 
 //changelog 之末次改版時刻(2026-09-29;純函式):
@@ -39,8 +39,9 @@ export let lastChangeAtOf = (text) => {
  * @param {Object} rsi 輸入實例
  * @param {String} fdRound 輸入本輪夾
  * @param {Array} sums 輸入輪次摘要
- * @param {Object} [opt={}] 輸入 { minRounds:Number(3), ttlMs:Number(86400000) }(併 cfg.policyDev)
+ * @param {Object} [opt={}] 輸入 { minRounds:Number(3), ttlMs:Number(86400000) }(併 cfg.policyDev);ttlMs:null / 未給 = 24 小時,給了而非非負有效數字 ⇒ 拋錯
  * @returns {String|null} 回傳請求檔路徑;未達觸發條件或已有請求 ⇒ null
+ * @throws {Error} ttlMs 給了而無效時拋出(不寫任何檔)
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -67,9 +68,10 @@ export let lastChangeAtOf = (text) => {
  */
 export let policyDevCheck = (rsi, fdRound, sums, opt = {}) => {
     let { paths, domain } = rsi
-    //cfg.policyDev 併 opt;無效值 ⇒ 預設(REC-25;null / '' 原使每輪皆寫請求、或既有請求永不重寫)
+    //cfg.policyDev 併 opt;無效值(REC-25):minRounds ⇒ 預設;ttlMs 決定既有請求何時視為過期而改寫(回收)⇒ 給了而無效即拋(先於任何寫入)
     let raw = { ...(get(rsi.cfg, 'policyDev', {}) || {}), ...(opt || {}) }
-    let O = { minRounds: intOr(raw.minRounds, 3, { use: 'count' }), ttlMs: numOr(raw.ttlMs, 24 * 3600000, { use: 'nonnegative' }) }
+    let ttlName = opt && Object.hasOwn(opt, 'ttlMs') ? 'opt.ttlMs' : 'cfg.policyDev.ttlMs'
+    let O = { minRounds: intOr(raw.minRounds, 3, { use: 'count' }), ttlMs: strictNumOr(raw.ttlMs, 24 * 3600000, ttlName, { use: 'nonnegative' }) }
     let last2 = sums.slice(-2)
     let stalled = last2.length === 2 && every(last2, (s) => (s.ladderGe1 || 0) === 0 && (s.nExecuted || 0) > 0)
     //距上次改版之輪數:summary.at 晚於末次改版時刻者(以時刻比較, 非字串);無可解析之改版時刻 ⇒ 全部輪次

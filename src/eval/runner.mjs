@@ -16,7 +16,7 @@ import { acquireSlots, tryAcquireSlots, releaseSlots } from '../core/slots.mjs'
 import { sha, canonicalJson } from '../core/canonical.mjs'
 import { withLock } from '../core/lock.mjs'
 import { pidAlive } from '../core/proc.mjs'
-import { intOr, numOr } from '../core/optNum.mjs'
+import { intOr, numOr, strictNumOr } from '../core/optNum.mjs'
 
 
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'worker.mjs')
@@ -55,18 +55,18 @@ let archiveLogs = (fd, tag, logDir, head) => {
 //回收舊 tag 夾(可單獨呼叫, 如維護窗清理舊佈局):fdJobs 下「含 runner 產物、最新 mtime 距今 ≥ days 日、無存活進行中標記」之子夾 ⇒ (logDir 有給則先歸檔日誌)刪除
 //  不動:非目錄、名稱以 . 或 _ 開頭者(如 _logs、.lock_*)、不含 runner 產物者(如舊佈局之巢狀 jobs/)、exclude 所列之夾;單夾失敗不拋
 //  回 { removed:[名], kept:[{ name, why }] }
-//  參數之檢測(刪除類:範圍鍵從嚴):days 非有效非負數(含 null / '' / NaN / -1 / Infinity)⇒ 預設 7;
-//    logDir / exclude 給了而不合(logDir 非非空字串、exclude 非非空字串陣列)⇒ 拋錯而不刪任何夾;opt 非一般物件亦拋錯(null / 未給 = 全預設)
+//  參數之檢測(刪除類從嚴:給了而不合即拋錯而不刪任何夾):days 非有效非負數('' / NaN / -1 / Infinity 等)⇒ 拋錯(null / 未給 = 7);
+//    logDir 非非空字串、exclude 非非空字串陣列、opt 非一般物件亦拋錯(null / 未給 = 全預設)
 /**
  * 回收舊 tag 夾(可單獨呼叫,如維護窗清理舊佈局):fdJobs 下「含 runner 產物、最新 mtime 距今 ≥ days 日、無存活進行中標記」之子夾 ⇒ (logDir 有給則先歸檔日誌)刪除;不動非目錄、名稱以 . 或 _ 開頭者、不含 runner 產物者、exclude 所列之夾;單夾失敗不拋
  *
  * @param {String} fdJobs 輸入 jobs 夾
  * @param {Object} [opt={}] 輸入 { days, logDir, exclude }(null 或未給 = 全部預設)
- * @param {Number} [opt.days=7] 輸入保留天數(非負之有效數字,含數字字串;0 = 不論新舊皆回收無存活標記者);無效值退回預設 7
+ * @param {Number} [opt.days=7] 輸入保留天數(非負之有效數字,含數字字串;0 = 不論新舊皆回收無存活標記者);null / 未給 = 7,給了而無效 ⇒ 拋錯
  * @param {String} [opt.logDir=null] 輸入歸檔日誌之資料夾;給了須為非空字串
  * @param {Array} [opt.exclude=[]] 輸入不回收之夾路徑;給了須為非空字串之陣列
  * @returns {Object} 回傳 { removed:Array(夾名), kept:Array([{ name, why }]) }
- * @throws {Error} opt 非一般物件、logDir 或 exclude 給了而不合型別時拋出(不刪任何夾)
+ * @throws {Error} opt 非一般物件、days / logDir / exclude 給了而不合時拋出(不刪任何夾)
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -89,7 +89,7 @@ export let reclaimJobDirs = (fdJobs, opt = {}) => {
     let { logDir = null, exclude = [] } = o
     if (logDir !== null && !isestr(logDir)) { throw new Error('invalid opt.logDir: must be a non-empty string') }
     if (exclude !== null && !(Array.isArray(exclude) && exclude.every(isestr))) { throw new Error('invalid opt.exclude: must be an array of non-empty strings') }
-    let days = numOr(o.days, 7, { use: 'nonnegative' })
+    let days = strictNumOr(o.days, 7, 'opt.days', { use: 'nonnegative' })
     let out = { removed: [], kept: [] }
     let ex = new Set((exclude || []).map((x) => path.resolve(x)))
     let ents = []
@@ -139,7 +139,8 @@ let isTransient = (e) => { try { return !!e && e.transient === true } catch (err
 //      同 tag 併行:各次呼叫於夾內留進行中標記 `.active_<pid>_<亂碼>`(建立與撤除皆在 tag 鎖內);他方標記之 pid 存活 ⇒ 不刪, 由最後 commit 者清
 //      例外離開 ⇒ 撤本次之標記、夾保留;程序被殺 ⇒ 標記殘留, 其 pid 已死 ⇒ 他方視同無人
 //    opt.logDir(可省):刪夾前把 w*.log(含「抽驗不符」一類之警示)附加到 <logDir>/<tag>.log —— 清夾不使證據消失
-//    opt.reclaimDays(keepDir false 時生效, 預設 7;有效數字〔數字或十進位數字字串〕依其值, 0 / 負 ⇒ 不回收, 非有效數字 ⇒ 預設):本程序首次於該 jobs 夾派工時, 以 reclaimJobDirs 回收逾期未動之 tag 夾
+//    opt.reclaimDays(keepDir false 時生效, 預設 7;有效數字〔數字或十進位數字字串〕依其值, 0 / 負 ⇒ 不回收;null / 未給 = 7;給了而無效 ⇒ reject, 先於任何寫入與刪除, 與 mode / keepDir 無關):
+//      本程序首次於該 jobs 夾派工時, 以 reclaimJobDirs 回收逾期未動之 tag 夾
 //    commit() 回 { removed, why, log? }(重複呼叫回同一結果;keepDir 為 true 或 inProcess ⇒ { removed: false, why: 'keepDir' / 'inProcess' })
 //  選配設定之無效值(規則帳本〈設定鍵之無效值處置〉):workers ⇒ 4、expandMs ⇒ 5000、slots.max ⇒ 8、slots.timeoutMs ⇒ 3600000(Infinity 亦屬無效);
 //    tag(工作夾名 = 寫入與刪除之目標)從嚴:未給 ⇒ 預設;給了而非「jobs 夾之下層」(非字串、''、'.'、'..'、跳出)⇒ 拋錯
@@ -150,10 +151,10 @@ let isTransient = (e) => { try { return !!e && e.transient === true } catch (err
  * 平行評估:mode "spawn"(每 worker 一個 node 子程序,總數受全域槽位限制;待辦 job 依 costOf 由大到小寫成單一佇列,worker 以 mkdir 原子認領下一個;起跑槽位不足者運行中補槽加開;同 tag 續跑只重算未完成者)或 "inProcess"(同程序 promise pool,測試與輕量評估器用)。keepDir 為 false 時由回傳之 commit() 於結果持久化後才刪工作夾
  *
  * @param {Array} jobs 輸入 [{ id, spec, protocol? }]
- * @param {Object} [opt={}] 輸入 { mode, workers:Number(4), tag, tmpDir, evaluatorModule(spawn 必填), evaluate/createContext/ctxOpt/ctx/meta(inProcess;未給 createContext 時取 ctx), protocol, costOf, slots:{ dir, max:Number(8), timeoutMs:Number(3600000), staleMs }, expandMs:Number(5000), keepDir:Boolean(預設 true), logDir, reclaimDays:Number(7), retryFailed:Boolean(false), cwd, env, onResult(row, job)(inProcess;每個 job 完成即呼叫), shouldStop()(inProcess;取下一個 job 前呼叫, 真值 ⇒ 不再取新 job), pullJobs()(inProcess;取下一個 job 前呼叫, 回 job 陣列 ⇒ 加派;給了則 worker 數取 workers), pullMs:Number(2000;inProcess 且給 pullJobs 時佇列空之再問間隔,須為大於 0 且不超過 2147483647 之有效數字,否則用 2000;任一 job 結束即提前再問), onTrace(e)(觀察回調;事件 idleStart / idleWake / idleTimeout〔inProcess〕與 spawn〔spawn 模式〕) }。workers / slots.max 為正整數、expandMs 為大於 0 之計時值、slots.timeoutMs 為大於 0 之數,無效值退回預設
+ * @param {Object} [opt={}] 輸入 { mode, workers:Number(4), tag, tmpDir, evaluatorModule(spawn 必填), evaluate/createContext/ctxOpt/ctx/meta(inProcess;未給 createContext 時取 ctx), protocol, costOf, slots:{ dir, max:Number(8), timeoutMs:Number(3600000), staleMs }, expandMs:Number(5000), keepDir:Boolean(預設 true), logDir, reclaimDays:Number(7;null / 未給 = 7,給了而非有效數字 ⇒ reject), retryFailed:Boolean(false), cwd, env, onResult(row, job)(inProcess;每個 job 完成即呼叫), shouldStop()(inProcess;取下一個 job 前呼叫, 真值 ⇒ 不再取新 job), pullJobs()(inProcess;取下一個 job 前呼叫, 回 job 陣列 ⇒ 加派;給了則 worker 數取 workers), pullMs:Number(2000;inProcess 且給 pullJobs 時佇列空之再問間隔,須為大於 0 且不超過 2147483647 之有效數字,否則用 2000;任一 job 結束即提前再問), onTrace(e)(觀察回調;事件 idleStart / idleWake / idleTimeout〔inProcess〕與 spawn〔spawn 模式〕) }。workers / slots.max 為正整數、expandMs 為大於 0 之計時值、slots.timeoutMs 為大於 0 之數,無效值退回預設
  * @param {String} [opt.tag] 輸入工作夾名(spawn);給了須指向 jobs 夾之下層,否則拋錯
  * @returns {Promise} 回傳 Promise,resolve { results:Map(id → { ok, raw | error, meta, ms };評估器拋出之值帶 transient: true 者之失敗列另帶 transient: true,兩種模式同), exits, nWorkers, fd(僅 spawn 模式有), commit(), stopped?(inProcess 因 shouldStop 而未取完者才有:{ why, pending:[id] }) }
- * @throws {Error} inProcess 缺 evaluate、spawn 缺 evaluatorModule、spawn 之 tag 不合、槽位逾時時拋出
+ * @throws {Error} inProcess 缺 evaluate、spawn 缺 evaluatorModule、spawn 之 tag 不合、reclaimDays 給了而無效、槽位逾時時拋出
  * @example
  * let run = await runJobs([{ id: 'a', spec: { x: 1 } }, { id: 'b', spec: { x: 2 } }], { mode: 'inProcess', workers: 2, evaluate: async (spec) => ({ v: spec.x * 10 }) })
  * console.log(run.nWorkers, run.results.get('b').ok, run.results.get('b').raw.v)
@@ -161,6 +162,8 @@ let isTransient = (e) => { try { return !!e && e.transient === true } catch (err
  */
 export let runJobs = async (jobs, opt = {}) => {
     let O = { mode: 'spawn', ...opt }
+    //決定刪除時機之鍵:給了而無效即拒, 先於任何寫入與刪除(0 與負數 = 不回收, 為文件所載之關閉方式, 故不設下界)
+    let reclaimDays = strictNumOr(O.reclaimDays, 7, 'opt.reclaimDays')
     O.workers = intOr(O.workers, 4, { min: 1 })
     O.expandMs = numOr(O.expandMs, 5000, { use: 'timer', gt: 0 })
     if (O.tag === undefined) { O.tag = `run_${Date.now()}_${process.pid}` }
@@ -222,10 +225,8 @@ export let runJobs = async (jobs, opt = {}) => {
     let tagLock = tagLockOf(fdJobs, O.tag)
     let marker = clean ? `.active_${process.pid}_${Math.random().toString(36).slice(2, 10)}` : null
     if (clean) {
-        //排程第 951 項(K3 / K4):有效數字(數字或十進位數字字串;0 與負數 = 不回收,為文件所載之關閉方式,故不設下界)用轉換值;其餘(true、null、空字串、Infinity、0x5…)改用預設 7
-        let days = isenum(O.reclaimDays) ? Number(O.reclaimDays) : 7
         let k = path.resolve(fdJobs)
-        if (days > 0 && !reclaimedOnce.has(k)) { reclaimedOnce.add(k); try { reclaimJobDirs(fdJobs, { days, logDir: O.logDir || null, exclude: [fd] }) } catch (e) {} }
+        if (reclaimDays > 0 && !reclaimedOnce.has(k)) { reclaimedOnce.add(k); try { reclaimJobDirs(fdJobs, { days: reclaimDays, logDir: O.logDir || null, exclude: [fd] }) } catch (e) {} }
         tagLock(() => { fs.mkdirSync(fd, { recursive: true }); fs.writeFileSync(path.join(fd, marker), new Date().toISOString()) })
     }
     else { fs.mkdirSync(fd, { recursive: true }) }

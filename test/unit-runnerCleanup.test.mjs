@@ -89,6 +89,40 @@ describe('eval/runner:工作夾之提交與回收(2026-09-29)', function () {
         assert.match(fs.readFileSync(path.join(logDir, 'old.log'), 'utf8'), /回收/)
         assert.deepEqual(reclaimJobDirs(path.join(t.dir, 'rc', 'nope'), { days: 7 }), { removed: [], kept: [] }, 'jobs 夾不存在 ⇒ 空')
     })
+    it('自動回收(keepDir false):有效之小 reclaimDays 照回收並歸檔日誌、不回收本次之 tag 夾、同一 jobs 夾每程序只掃一次;reclaimJobDirs 之 days 未給 / null = 7(2026-12-19)', async function () {
+        this.timeout(60000)
+        let mk = (fdJobs, name, ageDays, files = ['out_w5.jsonl', 'w0.log']) => {
+            let d = path.join(fdJobs, name)
+            fs.mkdirSync(d, { recursive: true })
+            let ts = new Date(Date.now() - ageDays * 86400e3)
+            for (let f of files) {
+                fs.writeFileSync(path.join(d, f), `{"sentinel":"${name}"}\n`)
+                fs.utimesSync(path.join(d, f), ts, ts)
+            }
+            return d
+        }
+        let tmpDir = path.join(t.dir, 'auto')
+        let fdJobs = path.join(tmpDir, 'jobs')
+        let logDir = path.join(tmpDir, 'logs')
+        let old = mk(fdJobs, 'old', 2)
+        let cur = mk(fdJobs, 'z', 30, ['out_w5.jsonl']) //本次之 tag 夾(前次遺留、逾期)
+        let o = { mode: 'spawn', evaluatorModule: TOY, workers: 1, tmpDir, keepDir: false, logDir, reclaimDays: 1 }
+        let r = await runJobs([{ id: 'a', spec: P(1, 1) }], { ...o, tag: 'z' })
+        assert(r.results.get('a').ok, JSON.stringify(r.results.get('a')))
+        assert(!fs.existsSync(old), '逾 1 日者回收')
+        assert.match(fs.readFileSync(path.join(logDir, 'old.log'), 'utf8'), /"sentinel":"old"/, '回收前歸檔日誌')
+        assert(fs.existsSync(path.join(cur, 'out_w5.jsonl')), '本次之 tag 夾不回收')
+        let old2 = mk(fdJobs, 'old2', 5)
+        await runJobs([{ id: 'b', spec: P(2, 2) }], { ...o, tag: 'z2' })
+        assert(fs.existsSync(old2), '同一 jobs 夾於本程序只掃一次')
+        for (let [i, opt] of [undefined, {}, { days: null }].entries()) {
+            let fd = path.join(t.dir, `dflt${i}`, 'jobs')
+            let d65 = mk(fd, 'd65', 6.5)
+            let d75 = mk(fd, 'd75', 7.5)
+            assert.deepEqual(reclaimJobDirs(fd, opt).removed, ['d75'], `opt=${JSON.stringify(opt)}:預設 7 日`)
+            assert(fs.existsSync(d65) && !fs.existsSync(d75))
+        }
+    })
     it('explore 於入樹後自動提交(cfg.runner.keepDir false ⇒ 夾刪、日誌歸檔);cfg.runner 未設 ⇒ 保留(舊行為)', async function () {
         this.timeout(120000)
         let mk = (name, runner) => createRsi({ root: path.join(t.dir, name), domain: makeDomain({ evaluator: { mode: 'spawn', module: TOY } }), budget: { arms: 6, novelty: 2, workers: 2, maxGlobalWorkers: 4 }, ...(runner ? { runner } : {}) }).init()

@@ -8,7 +8,7 @@ import size from 'lodash-es/size.js'
 import some from 'lodash-es/some.js'
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
-import { intOr, numOr } from '../core/optNum.mjs'
+import { intOr, strictNumOr } from '../core/optNum.mjs'
 import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson } from '../core/jsonl.mjs'
 import { nowIso } from '../core/canonical.mjs'
@@ -190,8 +190,9 @@ export let markerRoundDirOf = (m, paths) => {
  *
  * @param {Object|null} m 輸入標記
  * @param {Object|null} paths 輸入 makePaths 之回傳
- * @param {Object} [opt={}] 輸入 { alive:Function(pid 存活判定,預設 pidAlive), now:Number, heartbeatStaleMs:Number }(供單元注入)
+ * @param {Object} [opt={}] 輸入 { alive:Function(pid 存活判定,預設 pidAlive), now:Number, heartbeatStaleMs:Number }(供單元注入);heartbeatStaleMs:null / 未給 = 2 小時,給了而非大於 0 之有效數字 ⇒ 拋錯
  * @returns {String|null} 回傳失效理由(失效)或 null(有效)
+ * @throws {Error} heartbeatStaleMs 給了而無效時拋出
  * @example
  * let m = { pid: 12, roundDir: path.join('x', 'r001') }
  * console.log(markerStale(m, null, { alive: () => false }).startsWith('持有者 pid 12 已死'))
@@ -201,9 +202,9 @@ export let markerRoundDirOf = (m, paths) => {
  * // => null
  */
 export let markerStale = (m, paths, { alive = pidAlive, now = Date.now(), heartbeatStaleMs = HEARTBEAT_STALE_MS } = {}) => {
+    //心跳停滯上限決定標記何時被接手(回收):null / 未給 = 預設;給了而無效 ⇒ 拋錯(REC-25;'' / NaN 原使 `now - t > 上限` 之比較恆偽或恆真);無標記時亦拒
+    heartbeatStaleMs = strictNumOr(heartbeatStaleMs, HEARTBEAT_STALE_MS, 'opt.heartbeatStaleMs', { gt: 0 })
     if (!m) { return null }
-    //心跳停滯上限之無效值 ⇒ 預設(REC-25;null / '' / NaN 原使 `now - t > 上限` 之比較恆偽或恆真)
-    heartbeatStaleMs = numOr(heartbeatStaleMs, HEARTBEAT_STALE_MS, { gt: 0 })
     let fd = markerRoundDirOf(m, paths)
     if (fd && (fs.existsSync(path.join(fd, 'summary.json')) || fs.existsSync(path.join(fd, 'DONE.json')))) { return null }
     let pid = markerPidOf(m)
@@ -330,6 +331,7 @@ export let earlyEmbedOf = (domain, { debt, turning = null, plan = null, streak =
  * @param {String} fdRound 輸入本輪夾
  * @param {Object} [o={}] 輸入 { debt:Object(必填), turning, plan, sums:Array }
  * @returns {Object|null} 回傳 { fp, streak, replaced, marker }(新請求)| { fp:null, why, existing, streak, escalate, escalateRounds, embed? }(早退)| null
+ * @throws {Error} cfg.generation.ttlMs(null / 未給 = 24 小時)或 heartbeatStaleMs(null / 未給 = 2 小時)給了而無效時拋出(不寫任何檔)
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -358,9 +360,9 @@ export let earlyEmbedOf = (domain, { debt, turning = null, plan = null, streak =
  */
 export let generationCheck = (rsi, fdRound, { debt, turning = null, plan = null, sums = [] } = {}) => {
     let { paths, domain } = rsi
-    //cfg.generation 之無效值 ⇒ 預設(REC-25)
+    //cfg.generation 之無效值(REC-25):ttlMs / heartbeatStaleMs 決定標記何時被接手 ⇒ 給了而無效即拋(先於任何寫入);escalateRounds ⇒ 預設
     let gc = get(rsi.cfg, 'generation', {}) || {}
-    let O = { ttlMs: numOr(gc.ttlMs, 24 * 3600000, { use: 'nonnegative' }), escalateRounds: intOr(gc.escalateRounds, 3, { use: 'count' }), heartbeatStaleMs: numOr(gc.heartbeatStaleMs, HEARTBEAT_STALE_MS, { gt: 0 }) }
+    let O = { ttlMs: strictNumOr(gc.ttlMs, 24 * 3600000, 'cfg.generation.ttlMs', { use: 'nonnegative' }), escalateRounds: intOr(gc.escalateRounds, 3, { use: 'count' }), heartbeatStaleMs: strictNumOr(gc.heartbeatStaleMs, HEARTBEAT_STALE_MS, 'cfg.generation.heartbeatStaleMs', { gt: 0 }) }
     if (!(debt.debt > 0)) { return null }
     let armsHint = armsHintOf(rsi)
     return withLock(() => {

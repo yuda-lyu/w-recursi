@@ -1,9 +1,9 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
-import { spawn } from 'child_process'
+import { spawn, spawnSync } from 'child_process'
 import _ from 'lodash-es'
-import { createRsi } from '../src/index.mjs'
+import { createRsi, checkCfg } from '../src/index.mjs'
 import { runJobs, reclaimJobDirs } from '../src/eval/runner.mjs'
 import { acquireSlots, releaseSlots, slotsInUse, slotsStatus, reclaimDeadSlots, maxOfDir } from '../src/core/slots.mjs'
 import { withLock } from '../src/core/lock.mjs'
@@ -17,30 +17,34 @@ import { makeRegistry } from '../src/search/operators.mjs'
 import { simulate, evaluatePolicy, accept, cleanSimOpt } from '../src/sim/replay.mjs'
 import { specHash } from '../src/core/canonical.mjs'
 import { readJsonl } from '../src/core/jsonl.mjs'
+import { pidAlive } from '../src/core/proc.mjs'
 import optNum from '../src/core/optNum.mjs'
 import * as toy from './tools/toy.mjs'
 import { CATALOG } from './tools/toyArms.mjs'
 import { makeTmp, FD_TEST } from './tools/tmpdir.mjs'
 
 
-//設定鍵之無效值處置(規則帳本〈設定鍵之無效值處置〉;CI01–CI16)
-//  無效值 = 型別或值域不合之值;選配設定之無效值退回預設;刪除範圍鍵(reclaimJobDirs 之 logDir / exclude、runJobs 之 tag)嚴格拋錯
-//  CI01 reclaimJobDirs 之 days:無效 ⇒ 預設 7(剛寫入之工作夾不被刪)
+//設定鍵之無效值處置(規則帳本〈設定鍵之無效值處置〉;CI01–CI18)
+//  無效值 = 型別或值域不合之值;選配設定之無效值退回預設;刪除範圍鍵(reclaimJobDirs 之 logDir / exclude、runJobs 之 tag)嚴格拋錯;
+//  決定刪除或回收時機之鍵(days、reclaimDays、staleMs、ttlMs、heartbeatStaleMs):給了而無效即拒(固定訊息、不回顯, 先於任何刪除), null / 未給 = 預設
+//  CI01 reclaimJobDirs 之 days:無效 ⇒ 拋錯且任何夾不動
 //  CI02 reclaimJobDirs 之 exclude / logDir / opt:無效 ⇒ 拋錯且不刪任何夾
 //  CI03 runJobs 之 tag:須為 jobs 夾之下層;無效 ⇒ 拋錯(他 tag 之夾不動);未給 ⇒ 預設
 //  CI04 expandMs:無效 ⇒ 5000
 //  CI05 workers:無效 ⇒ 4(不得靜默一個 job 都不跑)
 //  CI06 slots.timeoutMs:無效 ⇒ 1 小時(不立即逾時);slots.max 無效 ⇒ 8, 數字字串照其值
 //  CI07 acquireSlots 之 minWant / waitLogMs;slots 狀態函數之 max
-//  CI08 claims.staleMs / reclaimStale 之 opt.staleMs:無效 ⇒ 2 小時
-//  CI09 withLock 之 staleMs / timeoutMs / waitLogMs:無效 ⇒ 300000 / 120000 / 10000
-//  CI10 heartbeatStaleMs:無效 ⇒ 2 小時
+//  CI08 claims.staleMs / reclaimStale 之 opt.staleMs:無效 ⇒ 拋錯且認領不動;null ⇒ 2 小時
+//  CI09 withLock:staleMs 無效 ⇒ 拋錯(不回收殘鎖、不建鎖夾);timeoutMs / waitLogMs 無效 ⇒ 120000 / 10000
+//  CI10 heartbeatStaleMs:無效 ⇒ 拋錯;null / 未給 ⇒ 2 小時
 //  CI11 frontier.maxRetries:無效 ⇒ 2
 //  CI12 budget 之鍵:無效 ⇒ DEFAULT_BUDGET;數字字串照其值;explore 之覆寫無效 ⇒ 實例預算
 //  CI13 extractTurning 之 minGain / topParents / maxProposals:未給(含 undefined)= 預設;explore 未給 cfg.turning 亦同
-//  CI14 generation.ttlMs / escalateRounds、policyDev.minRounds / ttlMs
+//  CI14 generation.escalateRounds、policyDev.minRounds 無效 ⇒ 預設;generation.ttlMs / heartbeatStaleMs、policyDev.ttlMs 無效 ⇒ 拋錯且標記不動
 //  CI15 accept 之 margin / floor、simulate / evaluatePolicy 之模擬鍵
 //  CI16 臂目錄之 maxCompose / requireReopenFor
+//  CI17 決定刪除時機之 cfg 鍵:無效 ⇒ createRsi 組裝期拒絕(不建狀態根)
+//  CI18 生成標記與策略請求之有效期邊界(預設 24 小時);escalateRounds 有效值照用;minRounds 預設 3
 //  起子程序或等持有者之案(CI03、CI04、CI06、CI07、CI09 系)置檔尾:快案先跑, --bail 可早停
 const TOY = path.join(FD_TEST, 'tools', 'toy.mjs')
 let P = (x, y) => ({ kind: 'point', x, y })
@@ -79,6 +83,17 @@ let captureStderr = (fn) => {
     return lines
 }
 let ageFile = (fp, days) => { let ts = new Date(Date.now() - days * 86400000); fs.utimesSync(fp, ts, ts) }
+//拒絕之固定訊息(逐字比對 ⇒ 亦證明不回顯給定之值)
+let rejects = (name, kind) => ({ message: `invalid ${name}: must be a ${kind} number` })
+//已結束之 pid(短命子程序;回驗已死)
+let deadPid = () => {
+    let s = spawnSync(process.execPath, ['-e', ''], { windowsHide: true })
+    assert.ok(s.pid && !pidAlive(s.pid), '前提:pid 已死')
+    return s.pid
+}
+//非負 / 正之有效數字以外之值(null / undefined 不在內:兩者 = 未給)
+const BAD_NONNEG = ['abc', NaN, '', -1, true, false, Infinity, {}, [], '0x10']
+const BAD_POSITIVE = [0, -1, '', 'abc', NaN, Infinity, true, {}, '0x10']
 
 describe('設定鍵之無效值處置', function () {
     this.timeout(120000)
@@ -101,12 +116,16 @@ describe('設定鍵之無效值處置', function () {
     }
     let has = (fdJobs, n) => fs.existsSync(path.join(fdJobs, n))
 
-    it('CI01 reclaimJobDirs 之 days 無效 ⇒ 預設 7:剛寫入之夾保留、10 日未動者回收', () => {
-        for (let [i, days] of ['abc', NaN, '', null, -1, true, false, Infinity, {}, '0x10'].entries()) {
+    it('CI01 reclaimJobDirs 之 days 給了而無效 ⇒ 拋固定訊息, 任何夾都不動;null / 未給 = 7', () => {
+        for (let [i, days] of BAD_NONNEG.entries()) {
             let fdJobs = mkJobs(`ci01_${i}`)
+            assert.throws(() => reclaimJobDirs(fdJobs, { days }), rejects('opt.days', 'non-negative'), `days=${String(days)}`)
+            assert.deepStrictEqual([has(fdJobs, 'fresh'), has(fdJobs, 'old')], [true, true], `days=${String(days)}:不得刪`)
+        }
+        for (let [i, days] of [null, undefined].entries()) {
+            let fdJobs = mkJobs(`ci01_nil_${i}`)
             reclaimJobDirs(fdJobs, { days })
-            assert.strictEqual(has(fdJobs, 'fresh'), true, `days=${String(days)}:剛寫入之夾不得刪`)
-            assert.strictEqual(has(fdJobs, 'old'), false, `days=${String(days)}:逾 7 日者回收`)
+            assert.deepStrictEqual([has(fdJobs, 'fresh'), has(fdJobs, 'old')], [true, false], `days=${days} ⇒ 預設 7`)
         }
         //有效值照舊:數字字串照其值;未給 = 7;0 = 全部不使用中者
         let a = mkJobs('ci01_str'); reclaimJobDirs(a, { days: '30' })
@@ -163,7 +182,7 @@ describe('設定鍵之無效值處置', function () {
         assert.strictEqual(r.results.get('a').ok, true, JSON.stringify(r.results.get('a')))
     })
 
-    it('CI08 claims.staleMs / reclaimStale 之 opt.staleMs 無效 ⇒ 2 小時(只影響無 pid 之舊認領)', () => {
+    it('CI08 claims.staleMs / reclaimStale 之 opt.staleMs 給了而無效 ⇒ 拋固定訊息且認領不動;null = 2 小時(只影響無 pid 之舊認領)', () => {
         let paths = makePaths(dirs('ci08'))
         paths.ensure()
         let domain = toy.makeDomain()
@@ -176,20 +195,20 @@ describe('設定鍵之無效值處置', function () {
             store.putNode(node)
             return id
         }
-        for (let v of [null, '', -1, -5000]) {
-            let store = makeStore({ paths, domain, claims: { staleMs: v } })
-            let recent = claimed(store, 60000)
-            assert.ok(!store.reclaimStale().includes(recent), `staleMs=${String(v)}:近期之認領不回收`)
-            assert.ok(!store.reclaimStale({ staleMs: v }).includes(recent), `opt.staleMs=${String(v)}`)
-            assert.strictEqual(store.getNode(recent).status, STATUS.PLANNED)
+        let good = makeStore({ paths, domain })
+        let old = claimed(good, 3 * 3600000) //逾 2 小時:以預設回收者
+        for (let v of [...BAD_NONNEG, -5000]) {
+            assert.throws(() => makeStore({ paths, domain, claims: { staleMs: v } }), rejects('claims.staleMs', 'non-negative'), `claims.staleMs=${String(v)}`)
+            assert.throws(() => good.reclaimStale({ staleMs: v }), rejects('opt.staleMs', 'non-negative'), `opt.staleMs=${String(v)}`)
+            assert.strictEqual(good.getNode(old).status, STATUS.PLANNED, `staleMs=${String(v)}:認領不動`)
         }
-        for (let v of ['abc', NaN, Infinity, {}]) {
-            let store = makeStore({ paths, domain, claims: { staleMs: v } })
-            let old = claimed(store, 3 * 3600000)
-            assert.ok(store.reclaimStale().includes(old), `staleMs=${String(v)}:逾 2 小時者回收`)
-            let old2 = claimed(store, 3 * 3600000)
-            assert.ok(store.reclaimStale({ staleMs: v }).includes(old2), `opt.staleMs=${String(v)}`)
-        }
+        assert.ok(good.reclaimStale({ staleMs: null }).includes(old), 'opt.staleMs=null ⇒ 實例之值(預設 2 小時)')
+        let sNull = makeStore({ paths, domain, claims: { staleMs: null } })
+        let recent = claimed(sNull, 60000)
+        let aged3 = claimed(sNull, 3 * 3600000)
+        let got0 = sNull.reclaimStale()
+        assert.ok(got0.includes(aged3), 'claims.staleMs=null ⇒ 2 小時:逾者回收')
+        assert.ok(!got0.includes(recent), 'claims.staleMs=null ⇒ 2 小時:近期之認領不回收')
         //有效值照舊:數字字串照其值(10 分);0 為有效值(一切逾 0 毫秒之舊認領皆回收);opt.staleMs 之有效值覆寫
         let s10m = makeStore({ paths, domain, claims: { staleMs: '600000' } })
         let young = claimed(s10m, 5000)
@@ -204,15 +223,24 @@ describe('設定鍵之無效值處置', function () {
         assert.ok(!s0.reclaimStale({ staleMs: 3600000 }).includes(z2), 'opt.staleMs 之有效值覆寫實例值')
     })
 
-    it('CI10 heartbeatStaleMs 無效 ⇒ 2 小時(markerStale)', () => {
+    it('CI10 heartbeatStaleMs 給了而無效 ⇒ 拋固定訊息(markerStale);null / 未給 = 2 小時', () => {
         let fd = dirs('ci10')
         fs.mkdirSync(fd, { recursive: true })
         let m = { pid: process.pid, roundDir: fd }
         let beat = (ms) => fs.writeFileSync(path.join(fd, HEARTBEAT_FILE), JSON.stringify({ pid: process.pid, beatAt: new Date(Date.now() - ms).toISOString() }))
-        beat(60000)
-        for (let v of [null, 0, -1, '']) { assert.strictEqual(markerStale(m, null, { alive: () => true, heartbeatStaleMs: v }), null, `heartbeatStaleMs=${String(v)}:1 分鐘前之心跳為存活`) }
         beat(3 * 3600000)
-        for (let v of ['abc', NaN, Infinity, {}]) { assert.ok(markerStale(m, null, { alive: () => true, heartbeatStaleMs: v }), `heartbeatStaleMs=${String(v)}:停 3 小時者失效`) }
+        for (let v of BAD_POSITIVE) {
+            assert.throws(() => markerStale(m, null, { alive: () => true, heartbeatStaleMs: v }), rejects('opt.heartbeatStaleMs', 'positive'), `heartbeatStaleMs=${String(v)}`)
+            assert.throws(() => markerStale(null, null, { heartbeatStaleMs: v }), rejects('opt.heartbeatStaleMs', 'positive'), `無標記亦拒 heartbeatStaleMs=${String(v)}`)
+        }
+        for (let v of [null, undefined]) {
+            assert.ok(markerStale(m, null, { alive: () => true, heartbeatStaleMs: v }), `heartbeatStaleMs=${v}:停 3 小時者失效`)
+        }
+        beat(60000)
+        for (let v of [null, undefined]) {
+            assert.strictEqual(markerStale(m, null, { alive: () => true, heartbeatStaleMs: v }), null, `heartbeatStaleMs=${v}:1 分鐘前之心跳為存活`)
+        }
+        beat(3 * 3600000)
         assert.strictEqual(markerStale(m, null, { alive: () => true, heartbeatStaleMs: '14400000' }), null, '有效之數字字串照其值')
     })
 
@@ -248,7 +276,7 @@ describe('設定鍵之無效值處置', function () {
         let min = mk('ci12e', { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 })
         assert.deepStrictEqual(_.pick(min.budget, ['arms', 'novelty', 'global', 'rounds', 'workers', 'maxGlobalWorkers']), { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 })
         //optNum 之預設匯出 = 具名匯出(本套件之模組慣例)
-        assert.deepStrictEqual(Object.keys(optNum).sort(), ['budgetOf', 'intOr', 'numOr'])
+        assert.deepStrictEqual(Object.keys(optNum).sort(), ['budgetOf', 'intOr', 'numOr', 'strictNumOr'])
         //budgetOf 之下限本身可用於覆寫(0 覆寫非 0 之預設)
         assert.deepStrictEqual(optNum.budgetOf({ arms: 1, novelty: 1, global: 1, rounds: 1 }, { arms: 0, novelty: 0, global: 0, rounds: 0 }), { arms: 0, novelty: 0, global: 0, rounds: 0 })
         //explore 之覆寫:無效 ⇒ 實例預算(計畫與未覆寫者同)
@@ -301,19 +329,29 @@ describe('設定鍵之無效值處置', function () {
         assert.ok(last.turning.nProductive > 0, `有效邊應 > 0, 得 ${JSON.stringify(_.pick(last.turning, ['nEdges', 'nProductive']))}`)
     })
 
-    it('CI14 generation.ttlMs / escalateRounds 無效 ⇒ 預設', async () => {
+    it('CI14 generation.escalateRounds 無效 ⇒ 預設;ttlMs / heartbeatStaleMs 給了而無效 ⇒ 拋固定訊息且既有之標記不動', async () => {
         let mk = async (name, generation) => {
             let rsi = createRsi({ root: dirs(name), domain: toy.makeDomain(), budget: { arms: 2, novelty: 1 }, generation }).init()
             let ex = await rsi.explore({})
             return { rsi, ex }
         }
         let debt = { need: 2, got: 0, debt: 2 }
-        for (let [i, v] of [null, '', 'abc', -1].entries()) {
-            let { rsi, ex } = await mk(`ci14a_${i}`, { ttlMs: v })
+        {
+            let { rsi, ex } = await mk('ci14a', { ttlMs: null })
             let g1 = generationCheck(rsi, ex.fd, { debt })
             assert.ok(g1 && g1.fp, '首次寫出')
-            let g2 = generationCheck(rsi, ex.fd, { debt })
-            assert.strictEqual(g2.fp, null, `ttlMs=${String(v)}:同一有效期內不重寫`)
+            assert.strictEqual(generationCheck(rsi, ex.fd, { debt }).fp, null, 'ttlMs=null ⇒ 24 小時:有效期內不重寫')
+            //標記撥成 48 小時前(逾預設之 24 小時)⇒ 有效值下會被接手改寫;無效值須拒絕而不改
+            let m = JSON.parse(fs.readFileSync(rsi.paths.genRequest, 'utf8'))
+            fs.writeFileSync(rsi.paths.genRequest, JSON.stringify({ ...m, at: new Date(Date.now() - 48 * 3600000).toISOString() }))
+            let before = fs.readFileSync(rsi.paths.genRequest, 'utf8')
+            for (let v of BAD_NONNEG) {
+                rsi.cfg.generation = { ttlMs: v }
+                assert.throws(() => generationCheck(rsi, ex.fd, { debt }), rejects('cfg.generation.ttlMs', 'non-negative'), `ttlMs=${String(v)}`)
+                assert.strictEqual(fs.readFileSync(rsi.paths.genRequest, 'utf8'), before, `ttlMs=${String(v)}:標記不動`)
+            }
+            rsi.cfg.generation = { ttlMs: null }
+            assert.ok(generationCheck(rsi, ex.fd, { debt }).fp, 'ttlMs=null ⇒ 48 小時前之標記已過期而接手(上列之拒絕確實擋住了改寫)')
         }
         for (let [i, v] of [null, '', 'abc', -1].entries()) {
             let { rsi, ex } = await mk(`ci14b_${i}`, { escalateRounds: v })
@@ -323,8 +361,8 @@ describe('設定鍵之無效值處置', function () {
             assert.strictEqual(g2.escalateRounds, 3, `escalateRounds=${String(v)} ⇒ 3`)
             assert.strictEqual(g2.escalate, false)
         }
-        //cfg.generation.heartbeatStaleMs:有效值照用(5 秒前之心跳於 1000 ms 門檻為失效 ⇒ 接手);無效 ⇒ 2 小時(不接手)
-        for (let [i, v, replaced] of [[0, 1000, true], [1, -1, false]]) {
+        //cfg.generation.heartbeatStaleMs:有效值照用(5 秒前之心跳於 1000 ms 門檻為失效 ⇒ 接手);null ⇒ 2 小時(不接手);無效 ⇒ 拋錯且標記不動
+        for (let [i, v, replaced] of [[0, 1000, true], [1, null, false]]) {
             let { rsi, ex } = await mk(`ci14c_${i}`, { heartbeatStaleMs: v, ttlMs: 1e12 })
             let fdOpen = path.join(path.dirname(ex.fd), 'open_round')
             fs.mkdirSync(fdOpen, { recursive: true })
@@ -333,10 +371,28 @@ describe('設定鍵之無效值處置', function () {
             let g = generationCheck(rsi, ex.fd, { debt })
             assert.strictEqual(!!g.fp, replaced, `heartbeatStaleMs=${v}`)
         }
+        {
+            let { rsi, ex } = await mk('ci14d', { ttlMs: 1e12 })
+            let fdOpen = path.join(path.dirname(ex.fd), 'open_round')
+            fs.mkdirSync(fdOpen, { recursive: true })
+            assert.ok(generationCheck(rsi, fdOpen, { debt }).fp, '前提:標記由未完成之輪寫出')
+            //心跳停 3 小時(逾預設之 2 小時)⇒ 有效值下會被接手改寫;無效值須拒絕而不改
+            fs.writeFileSync(path.join(fdOpen, HEARTBEAT_FILE), JSON.stringify({ pid: process.pid, beatAt: new Date(Date.now() - 3 * 3600000).toISOString() }))
+            let before = fs.readFileSync(rsi.paths.genRequest, 'utf8')
+            for (let v of BAD_POSITIVE) {
+                rsi.cfg.generation = { ttlMs: 1e12, heartbeatStaleMs: v }
+                assert.throws(() => generationCheck(rsi, ex.fd, { debt }), rejects('cfg.generation.heartbeatStaleMs', 'positive'), `heartbeatStaleMs=${String(v)}`)
+                assert.strictEqual(fs.readFileSync(rsi.paths.genRequest, 'utf8'), before, `heartbeatStaleMs=${String(v)}:標記不動`)
+            }
+            //無欠額(generationCheck 早退回 null)時亦拒:拒絕不隨資料之狀態而異
+            assert.throws(() => generationCheck(rsi, ex.fd, { debt: { debt: 0, need: 0 } }), rejects('cfg.generation.heartbeatStaleMs', 'positive'))
+            rsi.cfg.generation = { ttlMs: 1e12, heartbeatStaleMs: null }
+            assert.ok(generationCheck(rsi, ex.fd, { debt }).fp, 'heartbeatStaleMs=null ⇒ 2 小時:停 3 小時之標記已失效而接手')
+        }
     })
 
-    it('CI14b policyDev.minRounds / ttlMs 無效 ⇒ 預設', async () => {
-        let rsi = createRsi({ root: dirs('ci14c'), domain: toy.makeDomain(), budget: { arms: 2, novelty: 1 } }).init()
+    it('CI14b policyDev.minRounds 無效 ⇒ 預設;ttlMs 給了而無效 ⇒ 拋固定訊息且既有之請求不動', async () => {
+        let rsi = createRsi({ root: dirs('ci14e'), domain: toy.makeDomain(), budget: { arms: 2, novelty: 1 } }).init()
         let ex = await rsi.explore({})
         let sums = [{ at: new Date().toISOString(), ladderGe1: 1, nExecuted: 1 }]
         for (let v of [null, '', 'abc', -1]) {
@@ -344,17 +400,92 @@ describe('設定鍵之無效值處置', function () {
         }
         let fp = policyDevCheck(rsi, ex.fd, sums, { minRounds: 1 })
         assert.ok(fp, '前提:寫出開發請求')
-        for (let v of [null, '', 'abc', -1]) {
-            assert.strictEqual(policyDevCheck(rsi, ex.fd, sums, { minRounds: 1, ttlMs: v }), null, `ttlMs=${String(v)} ⇒ 24 小時內不重寫`)
+        let setAt = (hours) => {
+            let m = JSON.parse(fs.readFileSync(rsi.paths.devRequest, 'utf8'))
+            fs.writeFileSync(rsi.paths.devRequest, JSON.stringify({ ...m, at: new Date(Date.now() - hours * 3600000).toISOString() }))
+            return fs.readFileSync(rsi.paths.devRequest, 'utf8')
         }
         //預設 ttlMs = 24 小時:23.5 小時前之請求仍有效
-        let m = JSON.parse(fs.readFileSync(rsi.paths.devRequest, 'utf8'))
-        fs.writeFileSync(rsi.paths.devRequest, JSON.stringify({ ...m, at: new Date(Date.now() - 23.5 * 3600000).toISOString() }))
+        setAt(23.5)
         assert.strictEqual(policyDevCheck(rsi, ex.fd, sums, { minRounds: 1, ttlMs: null }), null, '預設 24 小時')
+        //48 小時前之請求:有效值下會被改寫;無效值須拒絕而不改(未達觸發條件者亦拒)
+        let before = setAt(48)
+        for (let v of BAD_NONNEG) {
+            assert.throws(() => policyDevCheck(rsi, ex.fd, sums, { minRounds: 1, ttlMs: v }), rejects('opt.ttlMs', 'non-negative'), `opt.ttlMs=${String(v)}`)
+            assert.throws(() => policyDevCheck(rsi, ex.fd, sums, { minRounds: 3, ttlMs: v }), rejects('opt.ttlMs', 'non-negative'), `未觸發亦拒 opt.ttlMs=${String(v)}`)
+            rsi.cfg.policyDev = { ttlMs: v }
+            assert.throws(() => policyDevCheck(rsi, ex.fd, sums, { minRounds: 1 }), rejects('cfg.policyDev.ttlMs', 'non-negative'), `cfg.policyDev.ttlMs=${String(v)}`)
+            delete rsi.cfg.policyDev
+            assert.strictEqual(fs.readFileSync(rsi.paths.devRequest, 'utf8'), before, `ttlMs=${String(v)}:請求不動`)
+        }
+        assert.ok(policyDevCheck(rsi, ex.fd, sums, { minRounds: 1, ttlMs: null }), 'ttlMs=null ⇒ 24 小時:48 小時前之請求已過期而改寫(上列之拒絕確實擋住了改寫)')
         //cfg.policyDev 之值照用(不經 opt)
-        let r2 = createRsi({ root: dirs('ci14d'), domain: toy.makeDomain(), budget: { arms: 2, novelty: 1 }, policyDev: { minRounds: 1 } }).init()
+        let r2 = createRsi({ root: dirs('ci14f'), domain: toy.makeDomain(), budget: { arms: 2, novelty: 1 }, policyDev: { minRounds: 1 } }).init()
         let ex2 = await r2.explore({})
         assert.ok(policyDevCheck(r2, ex2.fd, sums), 'cfg.policyDev.minRounds = 1 ⇒ 寫出開發請求')
+    })
+
+    it('CI17 決定刪除時機之 cfg 鍵給了而無效 ⇒ createRsi 組裝期拒絕(不建狀態根);null / 未給 / 有效值照收', () => {
+        let domain = toy.makeDomain()
+        let rows = [['claims', 'staleMs', 'non-negative', BAD_NONNEG], ['generation', 'ttlMs', 'non-negative', BAD_NONNEG], ['generation', 'heartbeatStaleMs', 'positive', BAD_POSITIVE], ['policyDev', 'ttlMs', 'non-negative', BAD_NONNEG], ['runner', 'reclaimDays', 'valid', ['abc', NaN, '', true, Infinity, {}, '0x5']]]
+        let n = 0
+        for (let [sec, key, kind, bads] of rows) {
+            for (let v of bads) {
+                let root = dirs(`ci17_${n++}`)
+                assert.throws(() => createRsi({ root, domain, [sec]: { [key]: v } }), { message: `createRsi: invalid cfg.${sec}.${key}: must be a ${kind} number` }, `cfg.${sec}.${key}=${String(v)}`)
+                assert.strictEqual(fs.existsSync(root), false, `cfg.${sec}.${key}=${String(v)}:拒絕先於建立狀態根`)
+                //checkCfg(createRsi 據以拒絕)列為 fatal
+                assert.deepStrictEqual(checkCfg({ [sec]: { [key]: v } }).notes.map((x) => [x.key, x.fatal]), [[`cfg.${sec}.${key}`, true]])
+            }
+            for (let v of [null, undefined, '5', 5, ...(kind === 'positive' ? [] : [0]), ...(kind === 'valid' ? [-1] : [])]) {
+                assert.ok(createRsi({ root: dirs(`ci17_ok_${n++}`), domain, [sec]: { [key]: v } }), `cfg.${sec}.${key}=${String(v)}`)
+                assert.deepStrictEqual(checkCfg({ [sec]: { [key]: v } }).notes, [], `cfg.${sec}.${key}=${String(v)}`)
+            }
+        }
+        //多個鍵同時無效:一併列出
+        assert.throws(() => createRsi({ root: dirs('ci17_multi'), domain, claims: { staleMs: -1 }, runner: { reclaimDays: 'x' } }), { message: 'createRsi: invalid cfg.claims.staleMs: must be a non-negative number\ncreateRsi: invalid cfg.runner.reclaimDays: must be a valid number' })
+    })
+
+    it('CI18 生成標記與策略請求:未給 = 恰 24 小時即過期;escalateRounds 有效值照用;policyDev.minRounds 未給 = 3', async () => {
+        let day = 86400000
+        //將標記之 at 設為「現在」前 age 毫秒, 固定 Date.now 後呼叫 fn(邊界以毫秒判)
+        let atAge = (fp, age, fn) => {
+            let real = Date.now
+            let T = real()
+            let m = JSON.parse(fs.readFileSync(fp, 'utf8'))
+            fs.writeFileSync(fp, JSON.stringify({ ...m, at: new Date(T - age).toISOString() }))
+            Date.now = () => T
+            try {
+                return fn()
+            }
+            finally {
+                Date.now = real
+            }
+        }
+        let debt = { need: 2, got: 0, debt: 2 }
+        let mk = async (name, cfg) => {
+            let rsi = createRsi({ root: dirs(name), domain: toy.makeDomain(), budget: { arms: 2, novelty: 1 }, ...cfg }).init()
+            let ex = await rsi.explore({})
+            return { rsi, ex }
+        }
+        {
+            let { rsi, ex } = await mk('ci18a', { generation: { escalateRounds: 2 } })
+            let fdOpen = path.join(path.dirname(ex.fd), 'open_round')
+            fs.mkdirSync(fdOpen, { recursive: true })
+            assert.ok(generationCheck(rsi, fdOpen, { debt }).fp, '前提:標記由未完成之輪寫出')
+            let g1 = atAge(rsi.paths.genRequest, day - 1, () => generationCheck(rsi, ex.fd, { debt, sums: [{ noveltyDebt: 1 }] }))
+            assert.strictEqual(g1.fp, null, '差 1 ms 未滿 24 小時 ⇒ 標記有效, 不改寫')
+            assert.deepStrictEqual([g1.escalateRounds, g1.escalate], [2, true], 'cfg.generation.escalateRounds = 2 照用')
+            assert.ok(atAge(rsi.paths.genRequest, day, () => generationCheck(rsi, ex.fd, { debt })).fp, '恰 24 小時 ⇒ 過期而接手')
+        }
+        {
+            let { rsi, ex } = await mk('ci18b', {})
+            let sumsN = (n) => Array.from({ length: n }, () => ({ at: new Date().toISOString(), ladderGe1: 1, nExecuted: 1 }))
+            assert.strictEqual(policyDevCheck(rsi, ex.fd, sumsN(2)), null, '未給 minRounds ⇒ 3:2 輪不觸發')
+            assert.ok(policyDevCheck(rsi, ex.fd, sumsN(3)), '未給 minRounds ⇒ 3:3 輪即觸發')
+            assert.strictEqual(atAge(rsi.paths.devRequest, day - 1, () => policyDevCheck(rsi, ex.fd, sumsN(3))), null, '差 1 ms 未滿 24 小時 ⇒ 請求有效, 不改寫')
+            assert.ok(atAge(rsi.paths.devRequest, day, () => policyDevCheck(rsi, ex.fd, sumsN(3))), '恰 24 小時 ⇒ 過期而改寫')
+        }
     })
 
     it('CI15 accept 之 margin / floor 無效 ⇒ 預設;simulate / evaluatePolicy 之模擬鍵無效 ⇒ 預設', () => {
@@ -552,14 +683,33 @@ describe('設定鍵之無效值處置', function () {
         assert.strictEqual(slotsStatus(ds, { staleMs: 'abc' })[0].stale, true, 'staleMs 無效 ⇒ 6 小時')
     })
 
-    it('CI09 withLock 之 staleMs 無效 ⇒ 不奪走存活持有者之鎖', async () => {
-        for (let [i, v] of [0, null, '', -1].entries()) {
-            let dir = dirs(`ci09a_${i}`)
-            let h = await holdLock(dir, 'k', 15000)
-            try {
-                assert.throws(() => withLock(() => 1, { dir, name: 'k', staleMs: v, timeoutMs: 150 }), /逾時/, `staleMs=${String(v)}`)
+    it('CI09 withLock 之 staleMs 給了而無效 ⇒ 拋固定訊息、不回收殘鎖、不建鎖夾;null / 未給 = 300000(不奪走存活持有者之鎖)', async () => {
+        let dead = deadPid()
+        for (let [i, v] of BAD_POSITIVE.entries()) {
+            let dir = dirs(`ci09d_${i}`)
+            let fd = path.join(dir, '.lock_k')
+            fs.mkdirSync(fd, { recursive: true })
+            fs.writeFileSync(path.join(fd, 'owner'), `${dead} ${new Date().toISOString()} tok`)
+            let ran = false
+            let act = () => {
+                ran = true
             }
-            finally { h.release(); await h.done }
+            assert.throws(() => withLock(act, { dir, name: 'k', staleMs: v, timeoutMs: 150 }), rejects('opt.staleMs', 'positive'), `staleMs=${String(v)}`)
+            assert.deepStrictEqual([ran, fs.readFileSync(path.join(fd, 'owner'), 'utf8').startsWith(`${dead} `)], [false, true], `staleMs=${String(v)}:殘鎖不得回收`)
+            let dirNew = dirs(`ci09e_${i}`)
+            assert.throws(() => withLock(() => 1, { dir: dirNew, name: 'k', staleMs: v }), rejects('opt.staleMs', 'positive'))
+            assert.strictEqual(fs.existsSync(dirNew), false, `staleMs=${String(v)}:拒絕先於建立鎖夾`)
+        }
+        let dir = dirs('ci09a_nil')
+        let h = await holdLock(dir, 'k', 15000)
+        try {
+            for (let v of [null, undefined]) {
+                assert.throws(() => withLock(() => 1, { dir, name: 'k', staleMs: v, timeoutMs: 150 }), /逾時/, `staleMs=${v}`)
+            }
+        }
+        finally {
+            h.release()
+            await h.done
         }
     })
 

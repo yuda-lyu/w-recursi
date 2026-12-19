@@ -18,7 +18,7 @@ import { withLock } from '../core/lock.mjs'
 import { readJsonl, writeJsonl, appendJsonl, writeFileAtomic } from '../core/jsonl.mjs'
 import { specHash, nowIso } from '../core/canonical.mjs'
 import { pidAlive } from '../core/proc.mjs'
-import { intOr, numOr } from '../core/optNum.mjs'
+import { intOr, strictNumOr } from '../core/optNum.mjs'
 
 
 //發現樹之儲存(多 session 併行安全:所有「讀 → 改 → 整檔重寫」皆在跨程序鎖內)
@@ -78,8 +78,8 @@ export const FRONTIER_BLOCKED = 'blocked'
  * fs.rmSync(dir, { recursive: true, force: true })
  */
 export let makeStore = ({ paths, domain = {}, claims = {} }) => {
-    //claims.staleMs 無效(null / '' / 負 / 非有效數字)⇒ 2 小時(原:null 使無 pid 之認領立即回收, 非數字使其永不回收)
-    let staleMs = numOr(get(claims, 'staleMs', null), 2 * 3600000, { use: 'nonnegative' })
+    //claims.staleMs 決定無 pid 之舊認領何時回收:未給 / null = 2 小時;給了而無效('' / 負 / 非有效數字)⇒ 拋錯(改用預設會以較短之期限回收使用端想保留之認領)
+    let staleMs = strictNumOr(get(claims, 'staleMs', null), 2 * 3600000, 'claims.staleMs', { use: 'nonnegative' })
     let lock = (fn, name = 'tree') => withLock(fn, { dir: paths.tree, name })
     let fpNode = (id) => path.join(paths.nodes, `${id}.json.gz`)
     let readNode = (id) => { let fp = fpNode(id); if (!fs.existsSync(fp)) { return null } return JSON.parse(zlib.gunzipSync(fs.readFileSync(fp)).toString('utf8')) }
@@ -206,24 +206,27 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     //回收遺留認領:planned / running 且認領者行程已死(或無認領紀錄)⇒ stale(可重提)
     //  2026-09-26(審查):原本「認領逾 staleMs(2 小時)」亦判死 ⇒ 評估逾 2 小時之臂(等槽 + 單臂 3,701 秒已有實例)被他 session 回收重提 ⇒ 重複評估;
     //    改為認領者存活即不回收(pid 被重用而永佔者由狀態列之認領時刻判讀);opt.staleMs 只影響 claim.pid 缺失之舊紀錄
-    let reclaimStale = (opt = {}) => lock(() => {
-        let ms = numOr(get(opt, 'staleMs', null), staleMs, { use: 'nonnegative' })
-        let rows = listIndex()
-        let out = []
-        for (let r of rows) {
-            if (![STATUS.PLANNED, STATUS.RUNNING].includes(r.status)) { continue }
-            let at = Date.parse(get(r, 'claim.at', '') || '')
-            let pid = get(r, 'claim.pid', null)
-            let dead = !r.claim || (pid ? !pidAlive(pid) : (Number.isFinite(at) && Date.now() - at > ms))
-            if (!dead) { continue }
-            let n = readNode(r.id)
-            if (!n) { continue }
-            n.status = STATUS.STALE; n.notes = { ...(n.notes || {}), stale: { was: r.status, claim: r.claim, at: nowIso() } }; n.claim = null; n.updatedAt = nowIso()
-            writeNodeFile(n); upsertRow(rows, indexRowOf(n)); out.push(r.id)
-        }
-        if (out.length) { writeJsonl(paths.index, rows) }
-        return out
-    })
+    //  opt.staleMs 給了而無效 ⇒ 於取鎖(可回收殘鎖)之前拋錯, 不動任何認領
+    let reclaimStale = (opt = {}) => {
+        let ms = strictNumOr(get(opt, 'staleMs', null), staleMs, 'opt.staleMs', { use: 'nonnegative' })
+        return lock(() => {
+            let rows = listIndex()
+            let out = []
+            for (let r of rows) {
+                if (![STATUS.PLANNED, STATUS.RUNNING].includes(r.status)) { continue }
+                let at = Date.parse(get(r, 'claim.at', '') || '')
+                let pid = get(r, 'claim.pid', null)
+                let dead = !r.claim || (pid ? !pidAlive(pid) : (Number.isFinite(at) && Date.now() - at > ms))
+                if (!dead) { continue }
+                let n = readNode(r.id)
+                if (!n) { continue }
+                n.status = STATUS.STALE; n.notes = { ...(n.notes || {}), stale: { was: r.status, claim: r.claim, at: nowIso() } }; n.claim = null; n.updatedAt = nowIso()
+                writeNodeFile(n); upsertRow(rows, indexRowOf(n)); out.push(r.id)
+            }
+            if (out.length) { writeJsonl(paths.index, rows) }
+            return out
+        })
+    }
 
     //輪內續跑之逐項判定(2026-12-12;resumeClaims 與 peekResume 共用 ⇒ 「可否接續」之預判與實際接手同一判定;節點檔為準, 索引列之 claim 無 round)
     //  ids 即本輪之節點清單(plan.json.items ∪ 已受理之加派;呼叫端給)⇒ 可接手 = 狀態 planned / running、claim.round === round 而認領者不存活(isLive(pid, claim) 判);
