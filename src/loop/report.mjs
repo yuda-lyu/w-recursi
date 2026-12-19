@@ -59,8 +59,10 @@ export let reportOf = (rsi, round, plan, nodes, rejected, extra = {}) => {
     let { domain } = rsi
     let summarize = domain.summarize || ((s) => JSON.stringify(s).slice(0, 80))
     let cols = domain.reportColumns || []
+    //各類臂數:取第一次計畫;續跑輪不呼叫策略, 取開輪時記於 plan.json.resumable.nArms 者
+    let nArms = plan.nArms || { expand: size(plan.expand), novelty: size(plan.novelty), global: size(plan.global) }
     let L = [`# RSI 第 ${round} 輪報告`, '', `- 時間:${nowIso()};策略:${get(plan, 'policy.name', '-')} ${get(plan, 'policy.version', '')};評估器 ${get(domain, 'evaluatorVersion', '-')};執行者 ${extra.by || `pid${process.pid}`}`,
-        `- 計畫 ${(plan.expand || []).length + (plan.novelty || []).length + (plan.global || []).length} 臂(展開 ${(plan.expand || []).length} / 新區域 ${(plan.novelty || []).length} / 全域 ${(plan.global || []).length});認領 ${nodes.length};他 session 已認領而跳過 ${(extra.skipped || []).length};執行 ${nodes.filter((n) => n.status === 'executed').length};錯誤 ${nodes.filter((n) => n.status === 'error').length};閘門拒絕 ${rejected.length}`, '']
+        `- 計畫 ${nArms.expand + nArms.novelty + nArms.global} 臂(展開 ${nArms.expand} / 新區域 ${nArms.novelty} / 全域 ${nArms.global});認領 ${nodes.length};他 session 已認領而跳過 ${(extra.skipped || []).length};執行 ${nodes.filter((n) => n.status === 'executed').length};錯誤 ${nodes.filter((n) => n.status === 'error').length};閘門拒絕 ${rejected.length}`, '']
     if (plan.notes && plan.notes.length) { L.push('- 策略備註:' + plan.notes.join(';'), '') }
     //臂限制(2026-11-07;search/arms.mjs):本輪只用所選臂(explore 之 opt.useArms / cfg.arms.use)
     if (size(extra.useArms)) { L.push(`- 臂限制:${extra.useArms.join(', ')}${extra.armsReopen ? `(重啟理由:${extra.armsReopen})` : ''}`, '') }

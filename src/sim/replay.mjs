@@ -17,6 +17,7 @@ import sortBy from 'lodash-es/sortBy.js'
 import sum from 'lodash-es/sum.js'
 import uniq from 'lodash-es/uniq.js'
 import { specHash } from '../core/canonical.mjs'
+import { intOr, numOr } from '../core/optNum.mjs'
 
 
 //夢境模擬器:在樹上重放一支探索策略, 不呼叫模型、不跑評估
@@ -44,6 +45,26 @@ import { specHash } from '../core/canonical.mjs'
  * @type {Object}
  */
 export const DEFAULT_SIM = { rounds: 5, arms: 8, novelty: 2, global: 0, minGlobal: 0, lambda: 1, mu: 2, defaultReplays: 24, targetLadder: 3 }
+//重放選項之值域:'count' 非負整數、'num' 非負有效數字
+const SIM_KEYS = { rounds: 'count', arms: 'count', novelty: 'count', global: 'count', minGlobal: 'count', lambda: 'num', mu: 'num', targetLadder: 'num' }
+/**
+ * 重放選項之正規化:無效值之鍵移除(⇒ 沿用下層之值,最終為 DEFAULT_SIM);數字字串轉為數字;defaultReplays 另收 "visibleMedian";其餘鍵原樣保留
+ *
+ * @param {Object} [opt=null] 輸入重放選項
+ * @returns {Object} 回傳新物件
+ * @example
+ * console.log(JSON.stringify(cleanSimOpt({ rounds: '2', arms: -1, lambda: null, defaultReplays: 'visibleMedian' })))
+ * // => {"rounds":2,"defaultReplays":"visibleMedian"}
+ */
+export let cleanSimOpt = (opt = null) => {
+    let o = { ...(opt || {}) }
+    let set = (k, v) => { if (v === null) { delete o[k] } else { o[k] = v } }
+    for (let [k, kind] of Object.entries(SIM_KEYS)) {
+        if (Object.hasOwn(o, k)) { set(k, kind === 'count' ? intOr(o[k], null, { use: 'count' }) : numOr(o[k], null, { use: 'nonnegative' })) }
+    }
+    if (Object.hasOwn(o, 'defaultReplays') && o.defaultReplays !== 'visibleMedian') { set('defaultReplays', numOr(o.defaultReplays, null, { use: 'nonnegative' })) }
+    return o
+}
 let medianOf = (a) => { let s = sortBy(a.filter(isFinite)); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null }
 //別名表:executed ∧ 有 score 之節點(與 simulate 之 all、evaluatePolicy 之回溯目標同一集合)
 /**
@@ -79,7 +100,7 @@ export let aliasMapOfNodes = (nodes, env) => (env && env.aliasOf ? env.aliasOf((
  * // => 1 5 10
  */
 export let simulate = (policyFn, nodes, env, opt = {}) => {
-    let O = { ...DEFAULT_SIM, ...opt }
+    let O = { ...DEFAULT_SIM, ...cleanSimOpt(opt) }
     let all = nodes.filter((n) => n.status === 'executed' && n.score)
     let hashOf = (n) => n.specHash || specHash(n.spec)
     let byHash = new Map(all.map((n) => [hashOf(n), n]))
@@ -176,7 +197,7 @@ export let simulate = (policyFn, nodes, env, opt = {}) => {
  * // => 1 0 1
  */
 export let evaluatePolicy = (policyFn, nodes, env, opt = {}) => {
-    let O = { ...DEFAULT_SIM, ...opt }
+    let O = { ...DEFAULT_SIM, ...cleanSimOpt(opt) }
     let rounds = uniq(nodes.filter((n) => n.status === 'executed').map((n) => n.round || 0)).sort((a, b) => a - b)
     //回溯目標不含別名(別名之發現 = 其正本之發現;2026-09-25)
     let alias = O.aliasMap instanceof Map ? O.aliasMap : aliasMapOfNodes(nodes, env)
@@ -209,7 +230,9 @@ export let evaluatePolicy = (policyFn, nodes, env, opt = {}) => {
  * console.log(accept(cur, { heldOutMean: 10.2, inSample: { J: 10 } }).why)
  * // => 留出 10.2 未優於當前 10(需 > 10.5)
  */
-export let accept = (cur, cand, { margin = 0.05, floor = 0.9 } = {}) => {
+export let accept = (cur, cand, opt = {}) => {
+    //margin / floor 之無效值 ⇒ 預設(REC-25;floor 非數字原使「全樣本不劣於」之檢查恆過)
+    let margin = numOr(opt?.margin, 0.05, { use: 'nonnegative' }), floor = numOr(opt?.floor, 0.9, { use: 'nonnegative' })
     if (!cand || !isFinite(cand.heldOutMean)) { return { ok: false, why: '候選無有效分數' } }
     if ((cand.globalShort || 0) > 0) { return { ok: false, why: `探索保底不足:${cand.globalShort} 個重放輪之全域臂 < ${cand.minGlobal}(做夢對樹外探索不可識別 ⇒ 不得以做夢分數升版退回純利用)` } }
     if ((cand.structuralShort || 0) > 0) { return { ok: false, why: `結構保底不符:${cand.structuralShort} 個重放輪違反領域之結構約束(dream.structural)⇒ 不得以做夢分數升版撤銷` } }

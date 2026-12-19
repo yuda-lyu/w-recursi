@@ -58,9 +58,10 @@ describe('eval/runner + eval/worker:子程序評估', function () {
         this.timeout(60000)
         let slots = { dir: path.join(t.dir, 'slots_rel'), max: 2 }
         let run = runJobs([{ id: 'fast', spec: P(1, 1) }, { id: 'slow', spec: P(2, 2), protocol: { delayMs: 4000 } }], { mode: 'spawn', evaluatorModule: TOY, workers: 2, tmpDir: t.dir, tag: 'w5', slots })
-        //快者約 0.3 ~ 1 秒內結束(含啟動);慢者須 4 秒以上
-        let mid = null
-        for (let k = 0; k < 30; k++) { await new Promise((r) => setTimeout(r, 100)); let n = slotsInUse(slots.dir, { max: 2 }); if (n === 1) { mid = n; break } }
+        //快者先結束而慢者仍在跑;以整批是否結束為界(不以固定之等候窗判斷, 高負載下啟動可能很慢)
+        let mid = null, settled = false
+        run.then(() => { settled = true }, () => { settled = true })
+        while (!settled && mid === null) { await new Promise((r) => setTimeout(r, 20)); if (slotsInUse(slots.dir, { max: 2 }) === 1) { mid = 1 } }
         let r = await run
         assert.equal(mid, 1, '快者結束後槽位應降為 1(慢者仍在跑)')
         assert(r.results.get('fast').ok && r.results.get('slow').ok)

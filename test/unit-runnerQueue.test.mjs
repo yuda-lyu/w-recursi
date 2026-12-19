@@ -35,10 +35,13 @@ describe('eval/runner 動態派工(2026-09-25):佇列認領、運行中補槽、
         let slots = { dir: path.join(t.dir, 'slots_exp'), max: 3 }
         let h0 = occupy(slots.dir, 0), h1 = occupy(slots.dir, 1)
         let jobs = _.range(6).map((k) => ({ id: `e${k}`, spec: P(k + 1, 2), protocol: { delayMs: 1500 } }))
-        let run = runJobs(jobs, { mode: 'spawn', evaluatorModule: TOY, workers: 3, tmpDir: t.dir, tag: 'q2', slots, expandMs: 200 })
-        await new Promise((res) => setTimeout(res, 800))
+        let spawns = []
+        let run = runJobs(jobs, { mode: 'spawn', evaluatorModule: TOY, workers: 3, tmpDir: t.dir, tag: 'q2', slots, expandMs: 200, onTrace: (e) => { if (e.type === 'spawn') { spawns.push(e.worker) } } })
+        //起跑時之 worker 於 runJobs 回傳 promise 之前已同步開起(spawn 事件已發)⇒ 不以固定等待判斷起跑數
+        assert.deepEqual(spawns, [0], '起跑只開取得之 1 槽')
         releaseSlots([h0, h1])
         let r = await run
+        assert.deepEqual(spawns, [0, 1, 2], '補槽加開之 worker 各發一次 spawn 事件')
         assert.equal(r.nWorkers, 3, '釋放後應加開至 3 個 worker')
         for (let j of jobs) { assert.equal(r.results.get(j.id).ok, true, j.id) }
         assert(_.uniq(jobs.map((j) => r.results.get(j.id).meta.pid)).length >= 2, '結果來自多個 worker')
@@ -93,5 +96,77 @@ describe('eval/runner 動態派工(2026-09-25):佇列認領、運行中補槽、
         assert.equal(fs.existsSync(live.fd), true)
         assert.deepEqual(tryAcquireSlots(dir, { want: 1, max: 1 }), [], '唯一槽被活者占用 ⇒ 空')
         releaseSlots([live])
+    })
+})
+
+describe('eval/runner 觀察回調 opt.onTrace(dspec 計時器相關函數之觀察回調;wsemi getTrace 之語意)', function () {
+    this.timeout(20000)
+    //以事件放行評估:gate 於 onTrace 內解開(保險之期限只為避免事件缺失時掛到 mocha 逾時, 不作判斷)
+    let gated = () => {
+        let release
+        let gate = new Promise((res) => { release = res })
+        let safety = null
+        let evaluate = async () => {
+            await Promise.race([gate, new Promise((res) => { safety = setTimeout(res, 10000) })])
+            clearTimeout(safety)
+            return { v: 1 }
+        }
+        return { release, evaluate }
+    }
+    let run = (onTrace, evaluate, extra = {}) => runJobs([{ id: 'k', spec: { x: 1 } }], { mode: 'inProcess', workers: 2, pullJobs: () => [], evaluate, ...(onTrace ? { onTrace } : {}), ...extra })
+
+    it('TR01 inProcess:佇列空而他 worker 仍評估 ⇒ idleStart(帶 pullMs);job 結束即 idleWake;事件凍結', async function () {
+        let g = gated()
+        let events = []
+        let nPull = 0 //安全閥:再問次數異常(不等候之忙迴圈使計時器跑不到)即放行, 使下列斷言可判
+        let r = await run((e) => { events.push(e); if (e.type === 'idleStart') { g.release() } }, g.evaluate, { pullMs: 60000, pullJobs: () => { if (++nPull > 200) { g.release() } return [] } })
+        assert.equal(r.results.get('k').ok, true)
+        assert.deepEqual(events.map((e) => ({ ...e })), [{ type: 'idleStart', pullMs: 60000 }, { type: 'idleWake' }])
+        assert.ok(events.every((e) => Object.isFrozen(e)))
+    })
+
+    it('TR02 inProcess:逾 pullMs 而 job 仍未結束 ⇒ idleTimeout 後再問一次', async function () {
+        let g = gated()
+        let types = []
+        let nPull = 0
+        await run((e) => { types.push(e.type); if (e.type === 'idleTimeout') { g.release() } }, g.evaluate, { pullMs: 20, pullJobs: () => { nPull++; return [] } })
+        assert.deepEqual(types.slice(0, 2), ['idleStart', 'idleTimeout'])
+        assert.ok(nPull >= 3, `逾時後再問加派(實得 ${nPull} 次)`)
+    })
+
+    it('TR05 inProcess:每次閒置等候恰以喚醒或逾時之一收尾;一者逾時不移掉他者之等候(仍由 job 結束喚醒)', async function () {
+        let a = gated()
+        let b = gated()
+        let n = { idleStart: 0, idleWake: 0, idleTimeout: 0 }
+        //3 worker、2 job:第 1 次閒置即放行 a(喚醒閒置者;b 仍評估 ⇒ 兩 worker 再閒置);第 1 次逾時即放行 b
+        let onTrace = (e) => {
+            n[e.type]++
+            if (e.type === 'idleStart') { a.release() }
+            if (e.type === 'idleTimeout') { b.release() }
+        }
+        await runJobs([{ id: 'a', spec: { x: 1 } }, { id: 'b', spec: { x: 2 } }], { mode: 'inProcess', workers: 3, pullJobs: () => [], pullMs: 200, onTrace, evaluate: (spec) => (spec.x === 1 ? a : b).evaluate() })
+        assert.equal(n.idleStart, n.idleWake + n.idleTimeout, JSON.stringify(n))
+        assert.equal(n.idleTimeout, 1, JSON.stringify(n))
+    })
+
+    it('TR03 觀察回調拋錯不影響結果;未給回調照常', async function () {
+        let g = gated()
+        let n = 0
+        let r = await run(() => { n++; g.release(); throw new Error('回調拋錯') }, g.evaluate, { pullMs: 60000 })
+        assert.equal(r.results.get('k').ok, true)
+        assert.ok(n >= 1, '回調有被呼叫')
+        let r2 = await runJobs([{ id: 'k', spec: { x: 1 } }], { mode: 'inProcess', workers: 2, evaluate: async () => ({ v: 2 }) })
+        assert.equal(r2.results.get('k').raw.v, 2)
+    })
+
+    it('TR04 spawn:每起一個 worker 子程序發一次 spawn(帶 worker 序號)', async function () {
+        let t = makeTmp('runnerTrace')
+        try {
+            let events = []
+            let r = await runJobs([{ id: 'a', spec: P(1, 1) }, { id: 'b', spec: P(2, 2) }], { mode: 'spawn', evaluatorModule: TOY, workers: 2, tmpDir: t.dir, tag: 'tr', onTrace: (e) => events.push({ ...e }) })
+            assert.equal(r.nWorkers, 2)
+            assert.deepEqual(events, [{ type: 'spawn', worker: 0 }, { type: 'spawn', worker: 1 }])
+        }
+        finally { t.cleanup() }
     })
 })

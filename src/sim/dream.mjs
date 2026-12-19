@@ -12,7 +12,7 @@ import { appendJsonl, readJsonl, writeFileAtomic } from '../core/jsonl.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
 import { nowIso } from '../core/canonical.mjs'
 import { checkPolicySource } from '../tree/view.mjs'
-import { evaluatePolicy, accept, aliasMapOfNodes } from './replay.mjs'
+import { evaluatePolicy, accept, aliasMapOfNodes, cleanSimOpt } from './replay.mjs'
 
 
 //做夢:對當前策略與 policies/candidates/*.mjs 逐一在樹上重放打分, 寫 policies/scores.jsonl(**不是唯讀**:每次追加各策略一列;維護中不寫, 見下)
@@ -188,7 +188,8 @@ export let makeDream = (rsi) => async (opt = {}) => {
     paths.ensure()
     //2026-09-27:cfg.dream 之 defaultReplays / minGlobal / targetLadder / lambda / mu 亦為重放選項(呼叫端 opt 優先)
     //2026-10-02:cfg.dream.structural(plan, { view, round }) → 違規數(結構保底;replay.mjs ⑥)亦傳入重放
-    let simOpt = pick({ ...rsi.budget, ...pick(get(rsi.cfg, 'dream', {}) || {}, ['defaultReplays', 'minGlobal', 'targetLadder', 'lambda', 'mu', 'structural']), ...opt }, ['rounds', 'arms', 'novelty', 'global', 'minGlobal', 'lambda', 'mu', 'defaultReplays', 'targetLadder', 'structural'])
+    //各層之無效值 ⇒ 沿用下層(REC-25)
+    let simOpt = pick({ ...rsi.budget, ...cleanSimOpt(pick(get(rsi.cfg, 'dream', {}) || {}, ['defaultReplays', 'minGlobal', 'targetLadder', 'lambda', 'mu', 'structural'])), ...cleanSimOpt(opt) }, ['rounds', 'arms', 'novelty', 'global', 'minGlobal', 'lambda', 'mu', 'defaultReplays', 'targetLadder', 'structural'])
     let env = { viewOf: view.policyViewOfNode, aliasOf: view.aliasOf, makeCtx: rsi.makeCtx, costOf: domain.costOf || null }
     let nodes = opt.nodes || store.loadNodes()
     //別名表於本次做夢求一次, 當前策略與各候選(及其全樣本 / 各切分)共用(2026-09-29;同一 nodes ⇒ 同一表, 分數逐位不變)

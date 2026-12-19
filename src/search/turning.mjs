@@ -12,6 +12,7 @@ import set from 'lodash-es/set.js'
 import uniq from 'lodash-es/uniq.js'
 import unset from 'lodash-es/unset.js'
 import { specHash } from '../core/canonical.mjs'
+import { intOr, numOr } from '../core/optNum.mjs'
 
 
 //轉折點提取(turning points):由樹自己推導新臂, 不靠人定軸或參數種類
@@ -92,7 +93,9 @@ let commonAncestor = (a, b, byId) => { let ca = chainOf(a, byId); let cb = new S
  * // => 1 1 1 T.extrapolate {"kind":"k","x":3}
  */
 export let extractTurning = (nodes, opt = {}) => {
-    let O = { minGain: 0.05, topParents: 6, maxProposals: 10, ...opt }
+    //無效值 ⇒ 預設(REC-25;明給之 undefined 亦然 —— explore 把 cfg.turning 未給之鍵以 undefined 傳入;改前 minGain 為 undefined ⇒ 一切邊皆非有效轉折)
+    let o = opt || {}
+    let O = { ...o, minGain: numOr(o.minGain, 0.05, { use: 'nonnegative' }), topParents: intOr(o.topParents, 6, { use: 'count' }), maxProposals: intOr(o.maxProposals, 10, { use: 'count' }) }
     let ok = (spec) => { if (!isFunction(O.validateSpec)) { return true } try { O.validateSpec(spec); return true } catch (e) { return false } }
     let exec = nodes.filter((n) => n && n.status === 'executed' && n.score && isNumber(n.score.S))
     let byId = new Map(exec.map((n) => [n.id, n]))

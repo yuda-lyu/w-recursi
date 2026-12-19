@@ -5,8 +5,9 @@
 //   .gitignore 列 CLAUDE*.md、不排除 sgud / src / dist / test/tools);根目錄範本檔齊備;LICENSE 為 MIT 且署名同作者
 // ② 依賴對帳:src/ 實際 import 之 npm 套件僅 lodash-es(單函數路徑;由 wsemi 之依賴帶入,package.json 只宣告 wsemi);toolg/ 只用 w-package-tools;
 //   node 內建模組一律無 node: 前綴,且與 toolg/gDistRollup.mjs 之 external / globals 清單一致
-//   (wsemi 之引用限 getTrace〔觀察回調〕、iseint〔cfg.frontier.maxTransient 與命令列 int 之整數判定〕、isPathInside〔cli --out 守門與寫域守門之路徑內判定〕、
-//    isPidAlive〔行程存活判定〕、isenum〔數值與時限輸入之有效數字判定〕與 isPlainObj〔--args-file 內容之一般物件判定〕六個單一實作;排程第 951 項)
+//   (wsemi 之引用限 getTrace〔觀察回調〕、iseint〔整數設定鍵與命令列 int 之判定〕、isPathInside〔cli --out 守門、寫域守門與 job tag 之路徑內判定〕、
+//    isPidAlive〔行程存活判定〕、isenum〔數值與時限設定鍵之有效數字判定〕、isPlainObj〔--args-file 內容與 reclaimJobDirs 之 opt 判定〕、isestr、
+//    fsDeleteFolderSafe〔工作夾刪除〕、genID 與 execProcessListSync 等單一實作;排程第 951 項)
 // ③ npm 打包清單(npm pack --dry-run):含 sgud/ 四份索引、test/tools/ 全部檔、聚合入口、README、LICENSE、package.json;不含 CLAUDE*.md、tmp、test/_tmp、node_modules
 // ④ 範例 g.mjs 離線可直接執行(不連網),輸出與檔末 // => 逐行相符,README 之 Example 含 g.mjs 全文
 // ⑤ JSDoc:src/ 每個匯出皆有 JSDoc;函式另有 @param(有參數者)、@returns(class 除外)、@example;全部 @example 實跑,輸出與 // => 逐行相符
@@ -26,14 +27,13 @@ import { mjsFilesOf, docBlocksOf, examplesOf, runExample } from './tools/jsdocEx
 const ROOT = FD_PACK.replace(/\\/g, '/')
 const SELF = 'test/unit-package.test.mjs'
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8')
-const readOpt = (rel) => { try { return read(rel) } catch (e) { return null } }
 const relOf = (fp) => path.relative(ROOT, fp).replace(/\\/g, '/')
 const pkg = JSON.parse(read('package.json'))
 
 /** 檔案之 import 指定詞(靜態 import / export … from / 字串常值之動態 import) */
 const specifiersOf = (text) => {
     let out = []
-    for (let m of text.matchAll(/(?:^|\n)\s*(?:import|export)\b[^'"\n;]*?\bfrom\s*(['"])([^'"\n]+)\1/g)) { out.push(m[2]) }
+    for (let m of text.matchAll(/(?:^|\n)\s*(?:import|export)\b[^'"\n;{]*?(?:\{[^}]*\}[^'"\n;]*?)?\bfrom\s*(['"])([^'"\n]+)\1/g)) { out.push(m[2]) }
     for (let m of text.matchAll(/(?:^|\n)\s*import\s*(['"])([^'"\n]+)\1/g)) { out.push(m[2]) }
     for (let m of text.matchAll(/\bimport\s*\(\s*(['"])([^'"\n]+)\1\s*\)/g)) { out.push(m[2]) }
     return out
@@ -118,10 +118,10 @@ describe('unit-package', function() {
             assert.ok(!gi.some((l) => /^\/?(src|dist|toolg|docs)\/?$/.test(l) || /^\/?test(\/tools)?\/?$/.test(l)), '.gitignore 不得排除 src、dist、toolg、docs、test、test/tools')
         })
 
-        it('REC-19 深層路徑穩定:src/ 全部 34 檔與 test/tools/toy.mjs、toyArms.mjs 皆在原路徑(使用端以路徑深層匯入,不得改名、搬動)', () => {
+        it('REC-19 深層路徑穩定:src/ 全部 35 檔與 test/tools/toy.mjs、toyArms.mjs 皆在原路徑(使用端以路徑深層匯入,不得改名、搬動)', () => {
             const STABLE = [
                 'src/index.mjs', 'src/protocol.mjs', 'src/WRecursi.mjs', 'src/cli.mjs',
-                ...['canonical', 'cli', 'domainContract', 'hookResult', 'jsonl', 'lock', 'paths', 'proc', 'slots', 'writeRoot'].map((n) => `src/core/${n}.mjs`),
+                ...['canonical', 'cli', 'domainContract', 'hookResult', 'jsonl', 'lock', 'optNum', 'paths', 'proc', 'slots', 'writeRoot'].map((n) => `src/core/${n}.mjs`),
                 ...['alias', 'node', 'store', 'view'].map((n) => `src/tree/${n}.mjs`),
                 ...['arms', 'governance', 'operators', 'policyV0', 'turning'].map((n) => `src/search/${n}.mjs`),
                 ...['auto', 'explore', 'generation', 'policyDev', 'report', 'resume', 'status'].map((n) => `src/loop/${n}.mjs`), //resume 2026-12-12 新增(REC-24)
@@ -129,7 +129,7 @@ describe('unit-package', function() {
                 ...['runner', 'worker'].map((n) => `src/eval/${n}.mjs`),
                 'test/tools/toy.mjs', 'test/tools/toyArms.mjs',
             ]
-            assert.strictEqual(STABLE.length, 36)
+            assert.strictEqual(STABLE.length, 37)
             assert.deepStrictEqual(STABLE.filter((f) => !fs.existsSync(path.join(ROOT, f))), [])
         })
 
@@ -144,7 +144,7 @@ describe('unit-package', function() {
     })
 
     describe('② 依賴對帳與按需引入', () => {
-        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 execProcessListSync、genID、getTrace、iseint、isPathInside、isPidAlive、isenum、isPlainObj);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
+        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 execProcessListSync、fsDeleteFolderSafe、genID、getTrace、isestr、iseint、isPathInside、isPidAlive、isenum、isPlainObj);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
             let bare = bareOf(srcFiles())
             let pkgs = new Set([...bare.keys()].filter((s) => !isBuiltin(s)).map(pkgNameOf))
             //2026-11-14:wsemi 只用觀察回調之單一實作 wsemi/src/getTrace.mjs(計時器相關函數之制式;core/jsonl 之 writeFileAtomic)
@@ -153,17 +153,19 @@ describe('unit-package', function() {
             //2026-12-07(排程第 951 項):行程存活判定用 wsemi isPidAlive、數值與時限輸入之有效數字判定用 isenum、--args-file 內容之一般物件判定用 isPlainObj(規格 O1),不自寫等價判定;REC-23
             //2026-12-12(輪內續跑;REC-24):續跑之 job tag 與加派請求之檔名亂碼用 wsemi genID(不自寫 Math.random 之亂碼;genIDSeq 另帶 uuid 依賴, 不用);
             //  認領 / 心跳之 pid 重用判定(F6)以 wsemi execProcessListSync 取 pid 之現行程序啟動時刻(不引用 os ⇒ 內建模組清單不變)
-            assert.deepStrictEqual([...pkgs].sort(), ['lodash-es', 'wsemi'], 'src/ 只應引用 lodash-es 與 wsemi(execProcessListSync、genID、getTrace、iseint、isPathInside、isPidAlive、isenum、isPlainObj)')
-            assert.deepStrictEqual([...bare.keys()].filter((s) => pkgNameOf(s) === 'wsemi').sort(), ['wsemi/src/execProcessListSync.mjs', 'wsemi/src/genID.mjs', 'wsemi/src/getTrace.mjs', 'wsemi/src/isPathInside.mjs', 'wsemi/src/isPidAlive.mjs', 'wsemi/src/isPlainObj.mjs', 'wsemi/src/iseint.mjs', 'wsemi/src/isenum.mjs'], 'wsemi 只引用 execProcessListSync、genID、getTrace、iseint、isPathInside、isPidAlive、isenum 與 isPlainObj')
-            for (let f of ['execProcessListSync', 'genID', 'getTrace', 'iseint', 'isPathInside', 'isPidAlive', 'isenum', 'isPlainObj']) { assert.doesNotThrow(() => import.meta.resolve(`wsemi/src/${f}.mjs`), f) }
+            //rs1364:刪夾收斂為 wsemi fsDeleteFolderSafe(不自寫重試刪除);非空字串判定用 isestr
+            let WSEMI = ['execProcessListSync', 'fsDeleteFolderSafe', 'genID', 'getTrace', 'iseint', 'isenum', 'isestr', 'isPathInside', 'isPidAlive', 'isPlainObj']
+            assert.deepStrictEqual([...pkgs].sort(), ['lodash-es', 'wsemi'], `src/ 只應引用 lodash-es 與 wsemi(${WSEMI.join('、')})`)
+            assert.deepStrictEqual([...bare.keys()].filter((s) => pkgNameOf(s) === 'wsemi').sort(), WSEMI.map((f) => `wsemi/src/${f}.mjs`).sort(), `wsemi 只引用 ${WSEMI.join('、')}`)
+            for (let f of WSEMI) { assert.doesNotThrow(() => import.meta.resolve(`wsemi/src/${f}.mjs`), f) }
             let wsemi = JSON.parse(read('node_modules/wsemi/package.json'))
             assert.ok(wsemi.dependencies && wsemi.dependencies['lodash-es'], '前提:wsemi 之依賴含 lodash-es(package.json 因此不另宣告)')
             assert.deepStrictEqual(Object.keys(pkg.dependencies), ['wsemi'])
             assert.deepStrictEqual(Object.keys(pkg.devDependencies), ['w-package-tools'])
             for (let [k, v] of Object.entries({ ...pkg.dependencies, ...pkg.devDependencies })) { assert.match(v, /^\^\d+\.\d+\.\d+$/, `${k} 之版本範圍須為 semver(^x.y.z)`) }
-            // 編譯與文件工具只用 w-package-tools;範例只用 node 內建與本套件
+            // 編譯與文件工具之 npm 套件只用 w-package-tools(node 內建不需宣告);範例只用 node 內建與本套件
             let tool = bareOf(fs.readdirSync(path.join(ROOT, 'toolg')).map((f) => `toolg/${f}`))
-            assert.deepStrictEqual([...new Set([...tool.keys()].map(pkgNameOf))], ['w-package-tools'])
+            assert.deepStrictEqual([...new Set([...tool.keys()].filter((s) => !isBuiltin(s)).map(pkgNameOf))], ['w-package-tools'])
             assert.deepStrictEqual([...bareOf(['g.mjs']).keys()], ['fs'])
             // 測試只用 node 內建(含 assert)與 lodash-es
             let tb = [...bareOf(testFiles()).keys()].filter((s) => !isBuiltin(s)).map(pkgNameOf)
@@ -183,16 +185,28 @@ describe('unit-package', function() {
             assert.ok(n >= 40, `單函數路徑數過少:${n}`)
         })
 
-        it('gDistRollup 之 external 與 globals ＝ src/ 實用之 node 內建模組(圖內全部,逐字比對)', () => {
+        it('gDistRollup 之 external 與 globals ＝ src/ 實用之 node 內建模組(由 src/ 推導,新增引用即自動納入)', () => {
             let used = new Set([...bareOf(srcFiles()).keys()].filter((s) => isBuiltin(s)))
-            let g = read('toolg/gDistRollup.mjs')
-            let block = (key) => { let m = new RegExp(`${key}:\\s*[\\[{]([\\s\\S]*?)[\\]}],?\\s*\\n\\s*(?:external|\\}\\))`).exec(g); return m ? m[1] : '' }
-            let ext = [...block('external').matchAll(/^\s*'([^']+)',?\s*$/gm)].map((m) => m[1])
-            let glo = [...block('globals').matchAll(/^\s*'([^']+)':/gm)].map((m) => m[1])
-            // 入口圖外之檔(命令列入口、子程序入口)亦只用同一批內建模組;worker_threads 等未用者不列
-            assert.deepStrictEqual([...ext].sort(), [...used].sort(), 'external 須恰為 src/ 用到之內建模組')
-            assert.deepStrictEqual([...glo].sort(), [...used].sort(), 'globals 須恰為 src/ 用到之內建模組')
             assert.ok(used.size >= 7)
+            //於暫存副本執行腳本本身,以替身 rollupFiles 取得其傳入之選項(不建置、不寫本套件之 dist)
+            let t = makeTmp('pkgRollup')
+            try {
+                for (let d of ['src', 'toolg']) { fs.cpSync(path.join(ROOT, d), path.join(t.dir, d), { recursive: true }) }
+                let fdStub = path.join(t.dir, 'node_modules', 'w-package-tools', 'src')
+                fs.mkdirSync(fdStub, { recursive: true })
+                fs.writeFileSync(path.join(fdStub, 'rollupFiles.mjs'), 'export default (o) => { console.log(JSON.stringify({ external: o.external, globals: Object.keys(o.globals) })) }\n')
+                let opts = () => JSON.parse(execFileSync(process.execPath, ['toolg/gDistRollup.mjs'], { cwd: t.dir, encoding: 'utf8', windowsHide: true, timeout: 60_000 }))
+                let o = opts()
+                assert.deepStrictEqual([...o.external].sort(), [...used].sort(), 'external 須恰為 src/ 用到之內建模組')
+                assert.deepStrictEqual([...o.globals].sort(), [...used].sort(), 'globals 須恰為 src/ 用到之內建模組')
+                //src 新增引用(含註解與 JSDoc 範例中之引用)⇒ 只納入實引用者
+                fs.writeFileSync(path.join(t.dir, 'src', 'added.mjs'), ['import os from \'os\'', '//import(\'dns\')', '/**', ' * import net from \'net\'', ' */', 'export let f = async () => [os, await import(\'http\')]', ''].join('\n'))
+                assert.deepStrictEqual([...opts().external].sort(), [...used, 'http', 'os'].sort())
+                //多行之 import / export…from 亦納入
+                fs.writeFileSync(path.join(t.dir, 'src', 'added2.mjs'), ['import {', '    createInterface,', '} from \'readline\'', 'export {', '    once,', '} from \'events\'', 'export let g = () => createInterface', ''].join('\n'))
+                assert.deepStrictEqual([...opts().external].sort(), [...used, 'events', 'http', 'os', 'readline'].sort())
+            }
+            finally { t.cleanup() }
         })
     })
 

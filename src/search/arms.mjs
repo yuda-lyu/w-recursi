@@ -20,6 +20,8 @@ import uniq from 'lodash-es/uniq.js'
 import uniqBy from 'lodash-es/uniqBy.js'
 import values from 'lodash-es/values.js'
 import { specHash } from '../core/canonical.mjs'
+import isestr from 'wsemi/src/isestr.mjs'
+import { intOr } from '../core/optNum.mjs'
 
 
 //臂目錄(arm catalog;2026-11-07 使用端需求:w-recursi 須能由外部注入指定多臂, 讓節點 agent 於探索 / 測試 / 計算時自選單臂或多臂去寫程式)
@@ -310,7 +312,14 @@ export let featureOf = (a, spec) => {
 export let makeArms = ({ catalog = null, defaults = {}, registry = null, known = {}, lenient = null, lenientNames = null } = {}) => {
     let arms = catalogArmsOf(catalog)
     let layers = catalogLayersOf(catalog)
-    let D = { ...ARMS_DEFAULTS, ...(defaults || {}) }
+    //cfg.arms.defaults 之無效值 ⇒ 預設(REC-25;requireReopenFor 之空陣列有效 = 皆不須理由;非陣列原使 done 之臂不須理由即可選)
+    let D0 = { ...ARMS_DEFAULTS, ...(defaults || {}) }
+    let D = {
+        ...D0,
+        requireReopenFor: isArray(D0.requireReopenFor) && D0.requireReopenFor.every(isestr) ? D0.requireReopenFor : ARMS_DEFAULTS.requireReopenFor,
+        maxCompose: intOr(D0.maxCompose, ARMS_DEFAULTS.maxCompose, { use: 'count' }),
+        menuTitle: isestr(D0.menuTitle) ? D0.menuTitle : ARMS_DEFAULTS.menuTitle,
+    }
     let chk = validateCatalog(catalog, { operators: registry && isArray(registry.names) ? registry.names : null, fragments: _get(known, 'fragments', null), modules: _get(known, 'modules', null), carriers: _get(known, 'carriers', null), ...(isArray(lenient) ? { lenient } : {}), ...(isArray(lenientNames) ? { lenientNames } : {}) })
     if (chk.errors.length) { throw new Error(`arms: 臂目錄不合:\n  ${chk.errors.join('\n  ')}`) }
     //治理之擴充之臂, 落成之名未登錄 ⇒ 不可選(副本;原目錄不改)
@@ -332,7 +341,7 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
             if (a.status === 'blocked') { rejected.push({ id, why: `封鎖:${a.blockedBy}` }); continue }
             if (unreg.has(id)) { rejected.push({ id, why: '落成之算子 / 名尚未登錄(治理之擴充所加;領域登錄後之下一次組裝起可選)' }); continue }
             if (!selectableOf(a)) { rejected.push({ id, why: '不可選為生成臂(評估 / 對照層、量尺或須改引擎者)' }); continue }
-            if ((D.requireReopenFor || []).includes(a.status) && !(isString(reopen) && reopen.trim())) { rejected.push({ id, why: `狀態 ${a.status}(做完 / 結案):須附重啟理由 reopen${a.reopen ? `(目錄之重啟條件:${a.reopen})` : ''}` }); continue }
+            if (D.requireReopenFor.includes(a.status) && !(isString(reopen) && reopen.trim())) { rejected.push({ id, why: `狀態 ${a.status}(做完 / 結案):須附重啟理由 reopen${a.reopen ? `(目錄之重啟條件:${a.reopen})` : ''}` }); continue }
             let clash = ok.find((b) => (b.conflicts || []).includes(a.id) || (a.conflicts || []).includes(b.id))
             if (clash) { rejected.push({ id, why: `與已選之臂 ${clash.id} 衝突` }); continue }
             ok.push(a)
@@ -391,7 +400,7 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
                     next.push({ spec: k.spec, specHash: k.specHash || specHash(k.spec), path: [...s.path, k.op], arms: [...s.arms, id] })
                 }
             }
-            specs = uniqBy(next, 'specHash').filter((x) => ok(x.spec)).slice(0, max)
+            specs = uniqBy(next, 'specHash').filter((x) => ok(x.spec)).slice(0, intOr(max, D.maxCompose, { use: 'count' }))
             if (!specs.length) { break }
         }
         return { specs: specs.filter((x) => x.path.length), skipped }

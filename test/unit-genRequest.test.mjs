@@ -5,6 +5,7 @@ import _ from 'lodash-es'
 import { createRsi, specHash } from '../src/index.mjs'
 import { readJson, writeJson } from '../src/core/jsonl.mjs'
 import { markerStale, markerPidOf, clearGenRequest, readGenRequest, startHeartbeat, HEARTBEAT_FILE, PROC_STARTED_AT } from '../src/loop/generation.mjs'
+import { ownerOfLine } from '../src/core/proc.mjs'
 import * as toy from './tools/toy.mjs'
 import { makeTmp } from './tools/tmpdir.mjs'
 
@@ -93,6 +94,16 @@ describe('loop/generation:生成請求標記之持有者、失效接手與清除
         assert.equal(markerStale(m, paths, { alive: dead }), null, '輪夾有 DONE.json ⇒ 完成之輪, 有效')
         assert.equal(markerPidOf({ by: 'pid123' }), 123); assert.equal(markerPidOf({ by: 'd09a' }), null); assert.equal(markerPidOf({ pid: 7, by: 'pid9' }), 7)
         assert.equal(markerStale({ at: iso(), round: 'r011', by: 'd09a' }, paths, { alive: dead }), null, 'pid 不可得 ⇒ 不判失效(以 TTL)')
+    })
+    it('持有者之 pid 只收有效正整數:布林與 0x 字串不當作 pid(wsemi iseint;原 Number() 收為 1)', function () {
+        //markerPidOf:pid 欄非有效整數 ⇒ 視為無, 退回 by 欄
+        assert.equal(markerPidOf({ pid: true }), null)
+        assert.equal(markerPidOf({ pid: '0x1', by: 'pid34' }), 34)
+        assert.equal(markerPidOf({ pid: '56' }), 56)
+        //ownerOfLine:持有者檔之 pid 欄
+        assert.equal(ownerOfLine('0x1 2026-11-14T00:00:00.000Z tok'), null)
+        assert.deepStrictEqual(ownerOfLine('123 2026-11-14T00:00:00.000Z tok'), { pid: 123, at: '2026-11-14T00:00:00.000Z', token: 'tok' })
+        assert.deepStrictEqual(ownerOfLine('123 2026-11-14T00:00:00.000Z'), { pid: 123, at: '2026-11-14T00:00:00.000Z', token: null })
     })
     it('清除:本輪所見之標記於兌現時清除;本輪計畫之後他輪才寫之標記不被本輪清除(報告載明未清除)', async function () {
         this.timeout(90000)

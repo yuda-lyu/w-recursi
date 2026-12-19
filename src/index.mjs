@@ -17,13 +17,14 @@ import { withLock } from './core/lock.mjs'
 import { acquireSlots, tryAcquireSlots, releaseSlots, slotsInUse, slotsStatus, reclaimDeadSlots, slotAuxOf, pidAlive } from './core/slots.mjs'
 import { HOOK_FAIL_HEAD, hookFailureOf } from './core/hookResult.mjs'
 import { assertWriteRoot, writeRootsOf } from './core/writeRoot.mjs'
+import { budgetOf } from './core/optNum.mjs'
 import { makeStore, STATUS, OCCUPIED, FRONTIER_BLOCKED } from './tree/store.mjs'
 import { makeView, checkPolicySource, omitMask, policyViewOfNode } from './tree/view.mjs'
 import { makeNode, rescore } from './tree/node.mjs'
 import { aliasMapOf } from './tree/alias.mjs'
 import { makeRegistry } from './search/operators.mjs'
 import { makeExplore, allocateRound, loadSummaries, roundDirs, peekRound, frontierOutcomesOf, parentIdsOf, aliasPreOf, isAliasShort } from './loop/explore.mjs'
-import { resumableRoundOf, addToRoundOf } from './loop/resume.mjs'
+import { resumableRoundOf, lastRoundOf, addToRoundOf, ADD_CODES, ADD_CODE_TEXT } from './loop/resume.mjs'
 import { makeAuto } from './loop/auto.mjs'
 import { makeStatus } from './loop/status.mjs'
 import { policyDevCheck, lastChangeAtOf } from './loop/policyDev.mjs'
@@ -162,7 +163,8 @@ export let createRsi = (cfg = {}) => {
     let store = makeStore({ paths, domain, claims: cfg.claims || {} })
     let view = makeView(store, domain)
     let registry = makeRegistry({ operators: domain.operators || [], validateSpec: domain.validateSpec, familyRank: domain.familyRank || {} })
-    let budget = { ...DEFAULT_BUDGET, ...(cfg.budget || {}) }
+    //預算鍵之無效值 ⇒ 預設(REC-25)
+    let budget = budgetOf(DEFAULT_BUDGET, cfg.budget)
     //臂目錄(2026-11-07;search/arms.mjs):目錄對登錄表 / known 核對, 不合即拋(組裝期);cfg.arms.use 之預設選臂於此先驗(被拒即拋, 免每輪才知)
     //  治理(2026-11-14;search/governance.mjs):生效之目錄 = 注入之基底(cfg.arms.catalog)+ 狀態根之擴充(<root>/governance/extensions.json;主控審過之新臂 / 新層 / 修訂 / 停用)
     //    無擴充檔 ⇒ 即基底(行為逐字同改前);擴充檔損壞 / 結構不合 ⇒ 拋錯;擴充所加 / 所修之臂之落成名未登錄 ⇒ 不拋、該臂不可選(lenient)
@@ -288,6 +290,8 @@ export let createRsi = (cfg = {}) => {
     rsi.explore = makeExplore(rsi)
     //輪內續跑(2026-12-11;cfg.resume === true 才有值):可接續之輪(唯讀;explore 起跑時即接續之);呼叫端據以先知輪號(如協定所帶之輪號)
     rsi.resumableRound = () => resumableRoundOf(rsi)
+    //末輪之狀態(2026-12-19;唯讀):resumableRound() 回 null 時可分辨「無開著之輪」與「開著但不可接手」
+    rsi.lastRound = () => lastRoundOf(rsi)
     //加派(2026-12-11;cfg.resume):對開著之輪寫入加派之請求(rounds/rNNN/add/);執行中之 explore 於節點之間取用, 暫停中者於接續時取用
     rsi.addToRound = (req, opt) => addToRoundOf(rsi, req, opt)
     rsi.dream = makeDream(rsi)
@@ -332,5 +336,7 @@ export { makeArms, validateCatalog, checkArmsCfg, catalogArmsOf, selectableOf, u
 export { makeGovernance, checkGovernanceCfg, checkProposals, applyArmExtensions, readArmExtensions, lenientIdsOf, lenientNamesOf, effectiveCatalogOf, nextArmId, nextLayerId, renderProposals, PROPOSAL_KINDS, PROPOSAL_STATUS, GOVERNANCE_DEFAULTS, GOVERNANCE_CFG_KEYS }
 //2026-10-09:輪夾之名、輔助夾之列舉、鉤子失敗之結果形、寫域守門
 export { ROUND_NAME_SRC, isRoundDir, roundNumOf, roundNameOf, listRoundDirs, slotAuxOf, HOOK_FAIL_HEAD, hookFailureOf, assertWriteRoot, writeRootsOf }
+//2026-12-19:加派結果碼與其固定說明(RSI_ADD_REJECTED.reason、add/*.result.json 之 code)
+export { ADD_CODES, ADD_CODE_TEXT }
 export { specHash, nodeIdOf, canonicalJson, sha, nowIso, withLock, acquireSlots, releaseSlots, slotsInUse, pidAlive, STATUS, OCCUPIED, FRONTIER_BLOCKED, makeStore, makeNode, rescore, aliasMapOf, makeRegistry, makeView, policyViewOfNode, omitMask, checkPolicySource, simulate, evaluatePolicy, accept, DEFAULT_SIM, aliasMapOfNodes, runJobs, reclaimJobDirs, jobKey, allocateRound, roundDirs, peekRound, loadSummaries, loadPolicyFile, policySourcesOf, policyDevCheck, lastChangeAtOf, makePaths, extractTurning, specDiff, applyDiff, noveltyDebtOf, generationCheck, clearGenRequest, readGenRequest, markerStale, frontierOutcomesOf, parentIdsOf, aliasPreOf, isAliasShort }
 export default createRsi

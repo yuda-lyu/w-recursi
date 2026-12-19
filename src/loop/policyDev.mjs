@@ -7,6 +7,7 @@ import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson } from '../core/jsonl.mjs'
 import { nowIso } from '../core/canonical.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
+import { intOr, numOr } from '../core/optNum.mjs'
 
 
 //changelog 之末次改版時刻(2026-09-29;純函式):
@@ -66,7 +67,9 @@ export let lastChangeAtOf = (text) => {
  */
 export let policyDevCheck = (rsi, fdRound, sums, opt = {}) => {
     let { paths, domain } = rsi
-    let O = { minRounds: 3, ttlMs: 24 * 3600000, ...(get(rsi.cfg, 'policyDev', {}) || {}), ...opt }
+    //cfg.policyDev 併 opt;無效值 ⇒ 預設(REC-25;null / '' 原使每輪皆寫請求、或既有請求永不重寫)
+    let raw = { ...(get(rsi.cfg, 'policyDev', {}) || {}), ...(opt || {}) }
+    let O = { minRounds: intOr(raw.minRounds, 3, { use: 'count' }), ttlMs: numOr(raw.ttlMs, 24 * 3600000, { use: 'nonnegative' }) }
     let last2 = sums.slice(-2)
     let stalled = last2.length === 2 && every(last2, (s) => (s.ladderGe1 || 0) === 0 && (s.nExecuted || 0) > 0)
     //距上次改版之輪數:summary.at 晚於末次改版時刻者(以時刻比較, 非字串);無可解析之改版時刻 ⇒ 全部輪次

@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import iseint from 'wsemi/src/iseint.mjs'
 import isPidAlive from 'wsemi/src/isPidAlive.mjs'
 
 
@@ -35,8 +36,7 @@ const RE_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
 export let ownerOfLine = (raw) => {
     if (typeof raw !== 'string') { return null }
     let [pid, at, token] = raw.trim().split(' ')
-    let p = Number(pid)
-    return Number.isInteger(p) && p > 0 && RE_ISO.test(at || '') ? { pid: p, at, token: token || null } : null
+    return iseint(pid, { min: 1 }) && RE_ISO.test(at || '') ? { pid: Number(pid), at, token: token || null } : null
 }
 /**
  * 讀持有者檔 <fd>/owner(格式 `pid ISO時間 [token]`);空檔、半寫、時間非完整 ISO ⇒ null(視同尚未寫)

@@ -1,7 +1,6 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
-import _ from 'lodash-es'
 import { createRsi } from '../src/index.mjs'
 import { runJobs, reclaimJobDirs } from '../src/eval/runner.mjs'
 import { makeDomain } from './tools/toy.mjs'

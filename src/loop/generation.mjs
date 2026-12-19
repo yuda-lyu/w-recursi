@@ -6,7 +6,9 @@ import isFunction from 'lodash-es/isFunction.js'
 import _round from 'lodash-es/round.js'
 import size from 'lodash-es/size.js'
 import some from 'lodash-es/some.js'
+import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
+import { intOr, numOr } from '../core/optNum.mjs'
 import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson } from '../core/jsonl.mjs'
 import { nowIso } from '../core/canonical.mjs'
@@ -162,8 +164,7 @@ export let readGenRequest = (paths) => {
  */
 export let markerPidOf = (m) => {
     if (!m) { return null }
-    let p = Number(m.pid)
-    if (Number.isInteger(p) && p > 0) { return p }
+    if (iseint(m.pid, { min: 1 })) { return Number(m.pid) }
     let mm = /^pid(\d+)$/.exec(String(m.by || ''))
     return mm ? Number(mm[1]) : null
 }
@@ -201,6 +202,8 @@ export let markerRoundDirOf = (m, paths) => {
  */
 export let markerStale = (m, paths, { alive = pidAlive, now = Date.now(), heartbeatStaleMs = HEARTBEAT_STALE_MS } = {}) => {
     if (!m) { return null }
+    //心跳停滯上限之無效值 ⇒ 預設(REC-25;null / '' / NaN 原使 `now - t > 上限` 之比較恆偽或恆真)
+    heartbeatStaleMs = numOr(heartbeatStaleMs, HEARTBEAT_STALE_MS, { gt: 0 })
     let fd = markerRoundDirOf(m, paths)
     if (fd && (fs.existsSync(path.join(fd, 'summary.json')) || fs.existsSync(path.join(fd, 'DONE.json')))) { return null }
     let pid = markerPidOf(m)
@@ -355,7 +358,9 @@ export let earlyEmbedOf = (domain, { debt, turning = null, plan = null, streak =
  */
 export let generationCheck = (rsi, fdRound, { debt, turning = null, plan = null, sums = [] } = {}) => {
     let { paths, domain } = rsi
-    let O = { ttlMs: 24 * 3600000, escalateRounds: 3, heartbeatStaleMs: HEARTBEAT_STALE_MS, ...(get(rsi.cfg, 'generation', {}) || {}) }
+    //cfg.generation 之無效值 ⇒ 預設(REC-25)
+    let gc = get(rsi.cfg, 'generation', {}) || {}
+    let O = { ttlMs: numOr(gc.ttlMs, 24 * 3600000, { use: 'nonnegative' }), escalateRounds: intOr(gc.escalateRounds, 3, { use: 'count' }), heartbeatStaleMs: numOr(gc.heartbeatStaleMs, HEARTBEAT_STALE_MS, { gt: 0 }) }
     if (!(debt.debt > 0)) { return null }
     let armsHint = armsHintOf(rsi)
     return withLock(() => {

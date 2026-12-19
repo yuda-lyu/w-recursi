@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import { pidAlive, ownerOfLine, readOwner, newToken, ownerLine, ownedBy, waitNote } from './proc.mjs'
+import { numOr } from './optNum.mjs'
 
 
 //跨程序寫入鎖(mkdir 原子性;同機多 session / 多程序皆可用)
@@ -291,7 +292,7 @@ let releaseLock = (fd, token, name) => {
  * 持有者檔 <鎖夾>/owner 為持有之憑證:只以 wx 建立,回收與釋放皆先改名取得之再核對(回收 = 核對原文未變後於同一鎖夾接手;釋放 = token 相符才刪夾),判定與動作之間他方已重取之鎖不會被誤刪或誤接手
  *
  * @param {Function} fn 輸入臨界區函數(同步)
- * @param {Object} opt 輸入選項 { dir:String(鎖夾,必填), name:String(預設 tree), timeoutMs:Number(預設 120000), staleMs:Number(預設 300000), waitLogMs:Number(預設 10000) }
+ * @param {Object} opt 輸入選項 { dir:String(鎖夾,必填), name:String(預設 tree), timeoutMs:Number(預設 120000;非非負有效數字 ⇒ 預設), staleMs:Number(預設 300000;非大於 0 之有效數字 ⇒ 預設), waitLogMs:Number(預設 10000;非大於 0 之有效數字 ⇒ 預設) }
  * @returns {*} 回傳 fn 之回傳值
  * @throws {Error} 缺 dir、逾時取不到鎖時拋出
  * @example
@@ -307,6 +308,10 @@ let releaseLock = (fd, token, name) => {
  */
 export let withLock = (fn, { dir, name = 'tree', timeoutMs = 120000, staleMs = 300000, waitLogMs = 10000 } = {}) => {
     if (!dir) { throw new Error('withLock: 缺 dir') }
+    //無效之時限退回預設:staleMs 0 / null / 負值原會把存活持有者判死而奪鎖;timeoutMs null / 負值原立即逾時;waitLogMs 0 / null 原逐次洗版
+    timeoutMs = numOr(timeoutMs, 120000, { use: 'nonnegative' })
+    staleMs = numOr(staleMs, 300000, { gt: 0 })
+    waitLogMs = numOr(waitLogMs, 10000, { gt: 0 })
     fs.mkdirSync(dir, { recursive: true })
     let fd = path.join(dir, `.lock_${name}`)
     let token = newToken()

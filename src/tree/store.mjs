@@ -18,6 +18,7 @@ import { withLock } from '../core/lock.mjs'
 import { readJsonl, writeJsonl, appendJsonl, writeFileAtomic } from '../core/jsonl.mjs'
 import { specHash, nowIso } from '../core/canonical.mjs'
 import { pidAlive } from '../core/proc.mjs'
+import { intOr, numOr } from '../core/optNum.mjs'
 
 
 //發現樹之儲存(多 session 併行安全:所有「讀 → 改 → 整檔重寫」皆在跨程序鎖內)
@@ -77,7 +78,8 @@ export const FRONTIER_BLOCKED = 'blocked'
  * fs.rmSync(dir, { recursive: true, force: true })
  */
 export let makeStore = ({ paths, domain = {}, claims = {} }) => {
-    let staleMs = get(claims, 'staleMs', 2 * 3600000)
+    //claims.staleMs 無效(null / '' / 負 / 非有效數字)⇒ 2 小時(原:null 使無 pid 之認領立即回收, 非數字使其永不回收)
+    let staleMs = numOr(get(claims, 'staleMs', null), 2 * 3600000, { use: 'nonnegative' })
     let lock = (fn, name = 'tree') => withLock(fn, { dir: paths.tree, name })
     let fpNode = (id) => path.join(paths.nodes, `${id}.json.gz`)
     let readNode = (id) => { let fp = fpNode(id); if (!fs.existsSync(fp)) { return null } return JSON.parse(zlib.gunzipSync(fs.readFileSync(fp)).toString('utf8')) }
@@ -205,7 +207,7 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     //  2026-09-26(審查):原本「認領逾 staleMs(2 小時)」亦判死 ⇒ 評估逾 2 小時之臂(等槽 + 單臂 3,701 秒已有實例)被他 session 回收重提 ⇒ 重複評估;
     //    改為認領者存活即不回收(pid 被重用而永佔者由狀態列之認領時刻判讀);opt.staleMs 只影響 claim.pid 缺失之舊紀錄
     let reclaimStale = (opt = {}) => lock(() => {
-        let ms = get(opt, 'staleMs', staleMs)
+        let ms = numOr(get(opt, 'staleMs', null), staleMs, { use: 'nonnegative' })
         let rows = listIndex()
         let out = []
         for (let r of rows) {
@@ -305,8 +307,9 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     //    error 且 transient === true(暫時性失敗:非候選本身之問題, 如外部資源一時不可用;嚴格比對;使用端 Gitea #157)
     //                   ⇒ 只動 status 為 proposed 之列:不計 retries、note 不動;transients + 1、transientNote(只留最近一次之摘要 ⇒ 不隨次數增長)、lastErrorAt
     //                      maxTransient 為正整數且 transients ≥ maxTransient ⇒ status blocked、resolvedAt(計入 blocked);否則維持 proposed(計入 transient)
-    //  opt:{ maxRetries = 2, maxTransient = 0(wsemi iseint 判為正整數才採用;其餘 = 不設上限), round = null };回 { executed, rejected, retried, blocked }(有暫時性失敗而未封鎖者才另帶 transient: 筆數)
+    //  opt:{ maxRetries = 2(非非負整數 ⇒ 2), maxTransient = 0(wsemi iseint 判為正整數才採用;其餘 = 不設上限), round = null };回 { executed, rejected, retried, blocked }(有暫時性失敗而未封鎖者才另帶 transient: 筆數)
     let resolveFrontier = (outcomes, { maxRetries = 2, maxTransient = 0, round = null } = {}) => {
+        maxRetries = intOr(maxRetries, 2, { use: 'count' })
         let by = new Map((outcomes || []).filter((o) => o && o.specHash && o.status).map((o) => [o.specHash, o]))
         let res = { executed: 0, rejected: 0, retried: 0, blocked: 0 }
         if (!by.size) { return res }

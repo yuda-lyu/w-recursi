@@ -34,30 +34,28 @@ describe('core/jsonl:原子寫檔(2026-09-24;某次實測重現之鎖外讀競�
         this.timeout(90000)
         let fp = path.join(t.dir, 'race.jsonl'), nRows = 300
         writeJsonl(fp, Array.from({ length: nRows }, (_, i) => ({ i, round: 0, pad: 'x'.repeat(200) })))
-        //一次壓力試驗:寫者子程序整檔改寫 durMs, 讀者同時反覆讀;每次試驗之正確性斷言(0 解析錯、列數恆完整)皆嚴格
-        let stress = async (durMs) => {
-            let child = run([path.join(FD_TEST, 'tools', 'atomicWriterChild.mjs'), fp, String(nRows), String(durMs)])
-            let reads = 0, parseErrors = 0, short = 0, sample = null
-            let t0 = Date.now()
-            while (Date.now() - t0 < durMs) {
-                try { let rows = readJsonl(fp); reads++; if (rows.length !== nRows) { short++ } }
-                catch (e) { parseErrors++; if (!sample) { sample = String(e.message).slice(0, 120) } }
-                await new Promise((r) => setImmediate(r))
-            }
-            let r = await child
-            assert.equal(r.code, 0, r.err)
-            let st = JSON.parse(r.out.trim().split(/\r?\n/).pop())
-            //寫者之統計(writes / retries / giveUps)附於失敗訊息, 供判讀(2026-11-14;第 429 項:原退回直寫之次數無從得知)
-            assert.equal(parseErrors, 0, `解析錯 ${parseErrors} / ${reads}:${sample}(寫者 ${JSON.stringify(st)})`)
-            assert.equal(short, 0, `列數不足 ${short} / ${reads}(寫者 ${JSON.stringify(st)})`)
-            return { rounds: st.rounds, reads }
+        //寫者子程序反覆整檔改寫, 讀者同時反覆讀;以事件同步決定何時停(讀者讀到第 MIN_ROUNDS 輪且讀滿 MIN_READS 次 ⇒ 建停止檔), 不以固定時長:
+        //  原以固定 4 秒(不足再 8 秒)換取「寫入 > 20 輪」, 排程降級之子程序只寫 16 輪即紅(2026-10-02)⇒ 慢機只是跑久而非紅;MAX_MS 只是懸置之上限
+        const MIN_ROUNDS = 50, MIN_READS = 200, MAX_MS = 60000
+        let fpStop = path.join(t.dir, 'race.stop')
+        let child = run([path.join(FD_TEST, 'tools', 'atomicWriterChild.mjs'), fp, String(nRows), fpStop, String(MAX_MS)])
+        let reads = 0, seen = 0, parseErrors = 0, short = 0, sample = null, ended = false
+        child.then(() => { ended = true })
+        let t0 = Date.now()
+        while (!ended && (seen < MIN_ROUNDS || reads < MIN_READS) && Date.now() - t0 < MAX_MS) {
+            try { let rows = readJsonl(fp); reads++; if (rows.length !== nRows) { short++ } else { seen = rows[0].round } }
+            catch (e) { parseErrors++; if (!sample) { sample = String(e.message).slice(0, 120) } }
+            await new Promise((r) => setImmediate(r))
         }
-        //壓力量之門檻(寫入 > 20 輪、讀取 > 50 次)是「試驗是否夠強」而非正確性:2026-10-02 某次驗收時, 脫離式迴圈之子程序於排程降級(EcoQoS, 短命子程序先於
-        //  highqos 之 15 秒輪詢)只寫 16 輪而失敗, 重跑即過 ⇒ 不足時以加倍時長再試一次(每次之正確性斷言照樣嚴格), 不以放寬門檻代之
-        let s = await stress(4000)
-        if (s.rounds <= 20 || s.reads <= 50) { s = await stress(8000) }
-        assert(s.rounds > 20, `寫入輪數過少 ${s.rounds}(加倍時長後仍不足)`)
-        assert(s.reads > 50, `讀取次數過少 ${s.reads}(加倍時長後仍不足)`)
+        fs.writeFileSync(fpStop, '')
+        let r = await child
+        assert.equal(r.code, 0, r.err)
+        let st = JSON.parse(r.out.trim().split(/\r?\n/).pop())
+        //寫者之統計(writes / retries / giveUps)附於失敗訊息, 供判讀(2026-11-14;第 429 項:原退回直寫之次數無從得知)
+        assert.equal(parseErrors, 0, `解析錯 ${parseErrors} / ${reads}:${sample}(寫者 ${JSON.stringify(st)})`)
+        assert.equal(short, 0, `列數不足 ${short} / ${reads}(寫者 ${JSON.stringify(st)})`)
+        //試驗夠強(讀者看過寫者推進至少 MIN_ROUNDS 輪)
+        assert(seen >= MIN_ROUNDS && reads >= MIN_READS, `試驗未達強度:讀到第 ${seen} 輪、讀 ${reads} 次(寫者 ${JSON.stringify(st)})`)
         assert.deepEqual(tmpLeft(t.dir), [])
     })
     //第 429 項(2026-11-14):改名(rename 覆蓋)持續失敗時不退回非原子之直接覆寫

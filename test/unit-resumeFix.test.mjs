@@ -3,10 +3,12 @@ import fs from 'fs'
 import path from 'path'
 import { spawn, spawnSync } from 'child_process'
 import _ from 'lodash-es'
+import * as api from '../src/index.mjs'
 import { createRsi, runJobs, pidAlive } from '../src/index.mjs'
 import { nodeIdOf } from '../src/core/canonical.mjs'
 import { readGenRequest, markerStale, PROC_STARTED_AT } from '../src/loop/generation.mjs'
-import { makeDomain, evaluate, createContext, meta, envHash } from './tools/toy.mjs'
+import { reportOf } from '../src/loop/report.mjs'
+import { makeDomain, evaluate, createContext, meta, envHash, summarize, carriers } from './tools/toy.mjs'
 import { CATALOG } from './tools/toyArms.mjs'
 import { makeTmp, FD_TEST, FD_PACK } from './tools/tmpdir.mjs'
 
@@ -38,6 +40,7 @@ import { makeTmp, FD_TEST, FD_PACK } from './tools/tmpdir.mjs'
 //  RF28–RF37(變異存活之補案):暫停之回傳帶 reclaimed、接手之鎖內重判心跳、本程序 pid 之寬限含界、協定已改而重跑時不奪存活他程序之認領、
 //    resumed.json 之 skipped 只取 { id, why }、admitError 之 why 帶錯誤碼、peekResume 之 skipped 之 why、結案之 summary 之欠額與 ladderGe1、
 //    plan.json.resumable 之 nTurning / genFp、續跑之 items 帶 policy
+//  RF39–RF43(rs1364):續跑輪報告之計畫臂數、中斷窗所遺之加派補記 roundClosed、結案之 nAddRejected 取實際筆數、rsi.lastRound() 末輪狀態、ADD_CODE_TEXT 結果碼說明
 let sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 let readJ = (fp) => JSON.parse(fs.readFileSync(fp, 'utf8'))
 let fdOf = (root, n) => path.join(root, 'rounds', `r${String(n).padStart(3, '0')}`)
@@ -66,6 +69,7 @@ let paused = async (root, fpLog, o = {}) => {
     await seed(root, fpLog, o)
     fs.writeFileSync(fpLog, '')
     let r = mkRsi(root, fpLog, o)
+    if (o.beforeRound) { o.beforeRound(r) }
     let ends = () => logOf(fpLog).filter((x) => x.kind === 'end').length
     let ex = await r.explore({ by: 'p', ...(o.useArms ? { useArms: o.useArms } : {}), shouldPause: () => (ends() >= (o.after || 1) ? '暫停' : null) })
     assert.strictEqual(ex.paused && ex.paused.at, 'nodes', '前提:第 2 輪暫停於節點之間')
@@ -143,7 +147,7 @@ describe('輪內續跑之修正(rs1089b:F1–F17、Q1–Q3)', function () {
         assert.strictEqual(sm.nExecuted, doneIds.length, 'summary 之標準鍵照填(loadSummaries 之消費端照讀)')
         for (let k of ['nPlanned', 'noveltyDebt', 'nTurning', 'generation', 'ladders', 'bestS', 'policy']) { assert.ok(k in sm, `summary 有 ${k}`) }
         let res = resOf(root, 2, a.file)
-        assert.deepStrictEqual([res.status, res.code], ['rejected', 'roundAbandoned'])
+        assert.deepStrictEqual([res.status, res.code, res.round], ['rejected', 'roundAbandoned', 2])
         let rs = readJ(path.join(fdOf(root, 2), 'resumed.json'))
         assert.deepStrictEqual(_.pick(_.last(rs), ['by', 'abandoned', 'done', 'nAddRejected']), { by: 'z', abandoned: true, done: doneIds, nAddRejected: 1 })
         let ex5 = await r.explore({ by: 'z2' })
@@ -229,30 +233,42 @@ describe('輪內續跑之修正(rs1089b:F1–F17、Q1–Q3)', function () {
         finally { await c.kill() }
     })
 
+    //閒置等候之事件同步(rs1364):評估於指定事件到達時放行(保險期限只避免事件缺失時掛住, 不作判斷);回事件清單
+    let idleRun = async (pullMs, releaseOn) => {
+        let release, safety = null
+        let gate = new Promise((res) => { release = res })
+        let events = []
+        let r = await runJobs([{ id: 'k', spec: { x: 1 } }], {
+            mode: 'inProcess',
+            workers: 2,
+            ...(pullMs === undefined ? {} : { pullMs }),
+            evaluate: async () => { await Promise.race([gate, new Promise((res) => { safety = setTimeout(res, 20000) })]); clearTimeout(safety); return { v: 1 } },
+            pullJobs: () => [],
+            onTrace: (e) => { events.push({ ...e }); if (e.type === releaseOn) { release() } },
+        })
+        assert.strictEqual(r.results.get('k').ok, true)
+        return events
+    }
+
     it('RF07 F7:pullMs 非有效之計時值 ⇒ 2000(不空轉);十進位數字字串照其值', async function () {
-        let pulls = async (pullMs) => {
-            let n = 0
-            await runJobs([{ id: 'k', spec: { x: 1 } }], { mode: 'inProcess', workers: 2, ...(pullMs === undefined ? {} : { pullMs }), evaluate: async () => { await sleep(600); return { v: 1 } }, pullJobs: () => { n++; return [] } })
-            return n
-        }
         let warn = process.emitWarning
         let warned = []
         process.emitWarning = (w, ...rest) => { warned.push(String(w)); return undefined }
         try {
-            for (let v of [Infinity, true, '0x10', 0, -5, null, 2147483648]) { let n = await pulls(v); assert.ok(n <= 6, `pullMs ${String(v)} ⇒ 預設 2000(實得 ${n} 次詢問)`) }
+            for (let v of [Infinity, true, '0x10', 0, -5, null, 2147483648]) {
+                let events = await idleRun(v, 'idleStart')
+                assert.deepStrictEqual(events[0], { type: 'idleStart', pullMs: 2000 }, `pullMs ${String(v)} ⇒ 預設 2000`)
+            }
         }
         finally { process.emitWarning = warn }
         assert.deepStrictEqual(warned.filter((w) => /TimeoutOverflow|does not fit/.test(w)), [], '不以溢位之值設計時器')
-        let n50 = await pulls('50')
-        assert.ok(n50 >= 7, `pullMs '50' ⇒ 50 毫秒(實得 ${n50} 次詢問)`)
+        let events = await idleRun('50', 'idleTimeout')
+        assert.deepStrictEqual(events.slice(0, 2), [{ type: 'idleStart', pullMs: 50 }, { type: 'idleTimeout' }], 'pullMs \'50\' ⇒ 50 毫秒')
     })
 
     it('RF08 F13:閒置之 worker 於 job 結束即收尾(不等滿 pullMs)', async function () {
-        let t0 = Date.now()
-        let r = await runJobs([{ id: 'k', spec: { x: 1 } }], { mode: 'inProcess', workers: 2, pullMs: 4000, evaluate: async () => { await sleep(100); return { v: 1 } }, pullJobs: () => [] })
-        let ms = Date.now() - t0
-        assert.strictEqual(r.results.get('k').ok, true)
-        assert.ok(ms < 2000, `耗時 ${ms} 毫秒(應遠小於 pullMs 4000)`)
+        let events = await idleRun(60000, 'idleStart')
+        assert.deepStrictEqual(events, [{ type: 'idleStart', pullMs: 60000 }, { type: 'idleWake' }], '以喚醒收尾, 非逾時')
     })
 
     it('RF09 F9:末輪之 plan.json 損毀 ⇒ resumableRound 與 explore 拋 RSI_ROUND_UNREADABLE(不開新輪、訊息不帶內容);加派結果損毀亦然', async function () {
@@ -431,6 +447,26 @@ describe('輪內續跑之修正(rs1089b:F1–F17、Q1–Q3)', function () {
         finally { await c.kill() }
     })
 
+    it('RF38 存活判定之 generation.heartbeatStaleMs 無效 ⇒ 2 小時:5 秒前之心跳仍視為存活(不接手)', async function () {
+        let { root, fpLog } = dirs('rf38')
+        let { r, pendIds } = await paused(root, fpLog)
+        let c = await liveChild()
+        let fpHb = path.join(fdOf(root, 2), '.alive.json')
+        try {
+            //認領無 pid ⇒ 已死:可否接續只看心跳
+            setClaims(r, pendIds, { pid: null, at: new Date().toISOString() })
+            for (let v of [null, '', 0, -1]) {
+                fs.writeFileSync(fpHb, JSON.stringify({ pid: c.pid, beatAt: new Date(Date.now() - 5000).toISOString() }))
+                let x = mkRsi(root, fpLog, { extra: { generation: { heartbeatStaleMs: v } } })
+                assert.strictEqual(x.resumableRound(), null, `heartbeatStaleMs=${JSON.stringify(v)}:心跳存活 ⇒ 不可接續`)
+            }
+            //對照:有效值照用(1 毫秒為有效之上限)⇒ 5 秒前之心跳停滯 ⇒ 可接續
+            fs.writeFileSync(fpHb, JSON.stringify({ pid: c.pid, beatAt: new Date(Date.now() - 5000).toISOString() }))
+            assert.ok(mkRsi(root, fpLog, { extra: { generation: { heartbeatStaleMs: 1 } } }).resumableRound(), 'heartbeatStaleMs=1:心跳停滯 ⇒ 可接續')
+        }
+        finally { await c.kill() }
+    })
+
     it('RF17 cfg.resume 未設 ⇒ spawn 之 job 工作夾名逐字為 `${輪名}_${pid}`;啟用 ⇒ 輪名 + 8 碼亂碼(= plan.json.resumable.tag);spawn + shouldPause ⇒ 警告一次', async function () {
         let TOY = path.join(FD_TEST, 'tools', 'toy.mjs')
         let mk = (name, resume) => createRsi({ root: path.join(t.dir, name), domain: makeDomain({ evaluator: { mode: 'spawn', module: TOY } }), budget: { arms: 2, novelty: 2, workers: 1, maxGlobalWorkers: 2 }, ...(resume ? { resume: true } : {}) }).init()
@@ -499,7 +535,7 @@ describe('輪內續跑之修正(rs1089b:F1–F17、Q1–Q3)', function () {
         let code = src.split(/\r?\n/).filter((l) => !/^\s*(\/\/|\*)/.test(l)).join('\n')
         assert.strictEqual((code.match(/fs\.writeFileSync\(/g) || []).length, 1, '直寫只一處')
         assert.ok(/fs\.writeFileSync\([^\n]*\{ flag: 'wx' \}\)/.test(code), '該處為 wx(他方已寫之結果不覆寫)')
-        assert.strictEqual((code.match(/writeJson\(/g) || []).length, 6, 'writeJson 之站點(6):加派請求、受理結果、輪末 / 結案之結果、resumed.json、完成紀錄、結案之 summary')
+        assert.strictEqual((code.match(/writeJson\(/g) || []).length, 7, 'writeJson 之站點(7):加派請求、受理結果、輪末 / 結案之結果、resumed.json、完成紀錄、結案之 summary、結案後依實際拒收數更正 summary')
         assert.ok(!/Math\.random/.test(code) && !/from 'os'/.test(code))
     })
 
@@ -773,5 +809,142 @@ describe('輪內續跑之修正(rs1089b:F1–F17、Q1–Q3)', function () {
         assert.strictEqual(ex.round, 2, '前提:接手第 2 輪')
         assert.ok(ex.items.length >= 1)
         for (let it of ex.items) { assert.deepStrictEqual(it.policy, plan.policy, `${it.id.slice(0, 8)} 之 policy`) }
+    })
+
+    it('RF39 續跑輪之報告之「計畫 N 臂」取開輪時第一次計畫之各類臂數(不得為 0)', async function () {
+        let { root, fpLog } = dirs('rf39')
+        //第三個載體:第 1 輪(冷啟動)用前兩個, 第 2 輪之新區域額度取第三個
+        let domain = { carriers: { ...carriers, c3: { kind: 'point', x: 12, y: -12 } } }
+        let { r, plan } = await paused(root, fpLog, { arms: 4, novelty: 1, domain })
+        let k = _.countBy(plan.items, 'kindOf')
+        let [nExp, nNov, nGlo] = [k.expand || 0, k.novelty || 0, k.global || 0]
+        assert.ok(nExp > 0 && nNov > 0 && !_.size(plan.rejected) && !_.size(plan.skipped), `前提:兩類皆有臂、無拒絕與跳過:${JSON.stringify(k)}`)
+        assert.strictEqual((await r.explore({ by: 'resumer' })).round, 2, '前提:接手第 2 輪')
+        let rep = fs.readFileSync(path.join(fdOf(root, 2), 'report.md'), 'utf8')
+        let line = rep.split('\n').find((l) => l.startsWith('- 計畫 '))
+        assert.ok(line && line.startsWith(`- 計畫 ${nExp + nNov + nGlo} 臂(展開 ${nExp} / 新區域 ${nNov} / 全域 ${nGlo});`), `報告列:${line}`)
+        assert.ok(!rep.includes('重計畫'), '開輪時未重計畫 ⇒ 續跑輪之報告亦無重計畫列')
+    })
+
+    it('RF39b 報告之計畫列:各類臂數、認領、跳過、執行、錯誤、閘門拒絕各取其數', function () {
+        let node = (id, status) => ({ id, parent: 'root', status, spec: {} })
+        //各欄之值互異(執行 3 ≠ 非執行 2;錯誤 1 ≠ 非錯誤 4)
+        let nodes = [node('aaaaaaaa', 'executed'), node('bbbbbbbb', 'executed'), node('eeeeeeee', 'executed'), node('cccccccc', 'error'), node('dddddddd', 'rejected')]
+        let skipped = [{ id: 's1', spec: {}, why: 'v' }, { id: 's2', spec: {}, why: 'v' }]
+        let text = reportOf({ domain: {}, cfg: {} }, 7, { expand: [{}], novelty: [{}, {}], global: [] }, nodes, [{ id: 'r1', spec: {}, why: 'w' }], { skipped })
+        assert.ok(text.includes('\n- 計畫 3 臂(展開 1 / 新區域 2 / 全域 0);認領 5;他 session 已認領而跳過 2;執行 3;錯誤 1;閘門拒絕 1\n'), text.split('\n').find((l) => l.startsWith('- 計畫 ')))
+    })
+
+    it('RF44 已結束之輪之加派夾讀不到 ⇒ 警告(固定訊息含輪名與錯誤碼)而照開新輪', async function () {
+        let { root, fpLog } = dirs('rf44')
+        let { r } = await paused(root, fpLog)
+        assert.strictEqual((await r.explore({ by: 'resumer' })).round, 2, '前提:第 2 輪完成')
+        for (let n of [1, 2]) { //兩個已結束之輪之加派夾位置皆為一般檔 ⇒ 列舉失敗;各輪各警告一次
+            fs.rmSync(path.join(fdOf(root, n), 'add'), { recursive: true, force: true })
+            fs.writeFileSync(path.join(fdOf(root, n), 'add'), 'x')
+        }
+        let warns = []
+        let warn = console.warn
+        console.warn = (s) => { warns.push(String(s)) }
+        try { assert.strictEqual((await r.explore({ by: 'next' })).round, 3, '照開新輪') }
+        finally { console.warn = warn }
+        for (let name of ['r001', 'r002']) {
+            assert.ok(warns.some((s) => new RegExp(`^w-recursi explore:${name} 之未處理加派無法補記結果\\([A-Z_]+\\)$`).test(s)), `${name}:${JSON.stringify(warns)}`)
+        }
+    })
+
+    it('RF45 開輪時所見之生成請求標記記入 plan.json.resumable.genSeen(續跑時據以清除)', async function () {
+        let { root, fpLog } = dirs('rf45')
+        let marker = { at: new Date().toISOString(), round: 'r001', roundDir: path.join(root, 'rounds', 'r001'), by: 'other', pid: process.pid, debt: 9, streak: 1 }
+        let { plan } = await paused(root, fpLog, { beforeRound: (r) => fs.writeFileSync(r.paths.genRequest, JSON.stringify(marker)) })
+        assert.deepStrictEqual(plan.resumable.genSeen, marker)
+    })
+
+    it('RF40 輪末寫 summary 之後、記結果之前中斷所遺之加派 ⇒ 下一次開輪前記 rejected(roundClosed)', async function () {
+        let { root, fpLog } = dirs('rf40')
+        let { r } = await paused(root, fpLog)
+        assert.strictEqual((await r.explore({ by: 'resumer' })).round, 2, '前提:第 2 輪完成')
+        assert.ok(fs.existsSync(path.join(fdOf(root, 2), 'summary.json')), '前提:summary 已寫')
+        putReq(root, 2, 'zz-left.json', { v: 1, at: new Date().toISOString(), spec: ADD_SPEC, brief: '中斷所遺' })
+        assert.strictEqual((await r.explore({ by: 'next' })).round, 3, '前提:開新輪')
+        assert.deepStrictEqual(_.pick(resOf(root, 2, 'zz-left.json'), ['status', 'code', 'round']), { status: 'rejected', code: 'roundClosed', round: 2 })
+    })
+
+    it('RF41 結案時於計數與寫 summary 之間到達之加派 ⇒ summary 與 resumed.json 之 nAddRejected 取實際筆數', async function () {
+        let { root, fpLog } = dirs('rf41')
+        let inject = false
+        let domain = {
+            summarize: (s) => {
+                if (inject) {
+                    inject = false
+                    putReq(root, 2, 'zz-late.json', { v: 1, at: new Date().toISOString(), spec: ADD_SPEC2, brief: '晚到' })
+                }
+                return summarize(s)
+            },
+        }
+        let { r } = await paused(root, fpLog, { domain })
+        r.addToRound({ spec: ADD_SPEC, brief: '待派' })
+        let off = mkRsi(root, fpLog, { resume: false })
+        assert.strictEqual((await off.explore({ by: 'off' })).round, 3, '前提:第 2 輪已非末輪')
+        inject = true
+        assert.strictEqual((await r.explore({ by: 'z' })).round, 4, '前提:結案後開新輪')
+        assert.strictEqual(inject, false, '前提:晚到之請求於結案中寫入')
+        assert.strictEqual(resOf(root, 2, 'zz-late.json').code, 'roundAbandoned', '前提:晚到者亦記結果')
+        let sm = readJ(path.join(fdOf(root, 2), 'summary.json'))
+        let rs = readJ(path.join(fdOf(root, 2), 'resumed.json'))
+        assert.deepStrictEqual([sm.abandoned.nAddRejected, _.last(rs).nAddRejected], [2, 2])
+    })
+
+    it('RF42 rsi.lastRound():末輪狀態之唯讀查詢(resumableRound() 回 null 時可分原因;resumable 與之一致)', async function () {
+        let { root, fpLog } = dirs('rf42')
+        let empty = mkRsi(root, fpLog)
+        assert.strictEqual(empty.lastRound(), null, '尚無任何輪')
+        await seed(root, fpLog)
+        assert.deepStrictEqual(empty.lastRound(), { round: 1, open: false, resumable: false, why: 'finished' })
+        //進行中(本程序之 explore 於評估中查):心跳存活
+        let seen = []
+        let probe = null
+        let ev = evaluatorOf(fpLog, 0)
+        let watch = { ...ev, evaluate: async (spec, ctx, protocol) => { seen.push([probe.lastRound(), probe.resumableRound()]); return ev.evaluate(spec, ctx, protocol) } }
+        probe = mkRsi(root, fpLog, { domain: { evaluator: watch } })
+        let ex = await probe.explore({ by: 'run', shouldPause: () => (seen.length ? '暫停' : null) })
+        assert.strictEqual(ex.paused && ex.paused.at, 'nodes', '前提:第 2 輪暫停於節點之間')
+        assert.deepStrictEqual(seen[0], [{ round: 2, open: true, resumable: false, why: 'running' }, null])
+        //暫停後:可接續
+        assert.deepStrictEqual(probe.lastRound(), { round: 2, open: true, resumable: true, why: null })
+        assert.strictEqual(probe.resumableRound().round, 2)
+        let off = mkRsi(root, fpLog, { resume: false })
+        assert.deepStrictEqual([off.lastRound(), off.resumableRound()], [{ round: 2, open: true, resumable: false, why: 'resumeOff' }, null])
+        //認領者存活(他行程)
+        let plan = readJ(path.join(fdOf(root, 2), 'plan.json'))
+        let done = recsOf(root, 2)
+        let pend = plan.items.map((x) => x.id).filter((id) => !done.includes(id))
+        let c = await liveChild()
+        try {
+            setClaims(probe, [pend[0]], { pid: c.pid, at: new Date().toISOString() })
+            assert.deepStrictEqual([probe.lastRound(), probe.resumableRound()], [{ round: 2, open: true, resumable: false, why: 'claimed' }, null])
+        }
+        finally { await c.kill() }
+        //無可接手亦無已完成
+        fs.mkdirSync(fdOf(root, 3))
+        fs.writeFileSync(path.join(fdOf(root, 3), 'plan.json'), JSON.stringify({ resumable: { v: 1 }, items: [] }))
+        assert.deepStrictEqual([probe.lastRound(), probe.resumableRound()], [{ round: 3, open: true, resumable: false, why: 'empty' }, null])
+        //未寫可接續資訊之輪(未以 cfg.resume 開, 或寫計畫前即中斷)
+        fs.mkdirSync(fdOf(root, 4))
+        assert.deepStrictEqual([probe.lastRound(), probe.resumableRound()], [{ round: 4, open: false, resumable: false, why: 'noPlan' }, null])
+    })
+
+    it('RF43 ADD_CODE_TEXT:每個加派結果碼有一句固定說明(凍結;鍵與序 = ADD_CODES)', async function () {
+        let text = api.ADD_CODE_TEXT
+        assert.ok(text && Object.isFrozen(text), '凍結之物件')
+        assert.deepStrictEqual(Object.keys(text), api.ADD_CODES)
+        assert.strictEqual(api.ADD_CODES.length, 12)
+        for (let k of api.ADD_CODES) { assert.ok(typeof text[k] === 'string' && text[k].length > 0, k) }
+        //拋出之 reason 可直接查說明
+        let { root, fpLog } = dirs('rf43')
+        let { r } = await paused(root, fpLog)
+        let e = errOf(() => r.addToRound({}))
+        assert.strictEqual(e && e.reason, 'badRequest')
+        assert.ok(text[e.reason])
     })
 })

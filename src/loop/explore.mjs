@@ -19,6 +19,7 @@ import { readJson, writeJson } from '../core/jsonl.mjs'
 import { listRoundDirs, roundNumOf, roundNameOf } from '../core/paths.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
 import { withLock } from '../core/lock.mjs'
+import { budgetOf } from '../core/optNum.mjs'
 import { makeNode } from '../tree/node.mjs'
 import { OCCUPIED, STATUS } from '../tree/store.mjs'
 import { runJobs } from '../eval/runner.mjs'
@@ -270,7 +271,8 @@ export let makeExplore = (rsi) => async (opt = {}) => {
 }
 let exploreOnce = async (rsi, opt, hbBox) => {
     let { paths, store, view, domain, budget } = rsi
-    let O = { ...budget, dry: false, by: `pid${process.pid}`, ...opt }
+    //單次覆寫之預算鍵無效 ⇒ 沿用 rsi.budget(REC-25)
+    let O = budgetOf({ ...budget, dry: false, by: `pid${process.pid}` }, opt)
     //治理(2026-11-14):他實例之審定已改擴充檔 ⇒ 先重載本實例之目錄(不以過期之目錄選臂 / 開輪;擴充檔損壞 ⇒ 於此拋, 不開輪);未用治理 ⇒ 只查無檔
     if (isFunction(rsi.syncArms)) { rsi.syncArms() }
     //臂限制(2026-11-07;search/arms.mjs):opt.useArms(陣列)或 cfg.arms.use ⇒ 本輪只用所選臂之算子(展開與對照)與載體(新區域);全域取樣臂與他臂之前緣 / 載體一律略過(記計畫備註)
@@ -458,7 +460,7 @@ let exploreOnce = async (rsi, opt, hbBox) => {
             ...(replans ? { notesReplans, replanFillOnly: fillOnly } : {}),
             ...(useArms ? { useArms, armsReopen } : {}),
             stop: plan.stop, reclaimed,
-            ...(resumeOn ? { resumable: ss.resumableOf({ debt, genSeen, turning, generation }) } : {}),
+            ...(resumeOn ? { resumable: ss.resumableOf({ debt, genSeen, turning, generation, plan }) } : {}),
         })
     }
     let t0 = Date.now()

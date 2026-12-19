@@ -4,6 +4,7 @@ import { fileURLToPath } from 'url'
 import { sleepMs } from './lock.mjs'
 import { pidAlive, readOwner, newToken, ownerLine, ownedBy, waitNote } from './proc.mjs'
 import { parseCli } from './cli.mjs'
+import { intOr, numOr } from './optNum.mjs'
 
 
 //全域 worker 槽位(跨 session 之計數信號量;目錄 rename 之原子性):多個 agent 同時派 worker 時, 總子程序數 ≤ max
@@ -60,7 +61,7 @@ export let maxOfDir = (dir, dflt = 8) => {
     try { rec = Number(fs.readFileSync(path.join(dir, FN_MAX), 'utf8').trim()) } catch (e) {}
     let hi = 0
     try { for (let f of fs.readdirSync(dir)) { let m = f.match(/^s(\d+)$/); if (m) { hi = Math.max(hi, Number(m[1]) + 1) } } } catch (e) {}
-    return Math.max(Number.isFinite(rec) && rec > 0 ? rec : dflt, hi)
+    return Math.max(Number.isFinite(rec) && rec > 0 ? rec : intOr(dflt, 8, { min: 1 }), hi)
 }
 //判死(附判死時所讀之 owner, 供回收之核對):owner 有效 ⇒ 持有者不存活;owner 空檔 / 半寫 / 無(舊形)⇒ 夾之 mtime 逾 2 秒寬限(2026-09-25 修雙持有競態)
 let judge = (fd) => {
@@ -163,7 +164,7 @@ let holdersNote = (dir, max) => slotsStatus(dir, { max }).map((s) => `${s.slot}:
  * 取槽(跨 session 之計數信號量,目錄 rename 之原子性):取 want 個,至少 minWant 個才回,否則等到 timeoutMs 並拋錯;持有者存活即不回收,持有者已死者取槽時自動回收
  *
  * @param {String} dir 輸入槽位夾
- * @param {Object} [opt={}] 輸入選項 { want:Number(預設 1), max:Number(預設 8), minWant:Number(預設 1), timeoutMs:Number(預設 3600000), waitLogMs:Number(預設 60000) }
+ * @param {Object} [opt={}] 輸入選項 { want:Number(預設 1), max:Number(預設 8), minWant:Number(預設 1;非正整數 ⇒ 1), timeoutMs:Number(預設 3600000;非非負有效數字 ⇒ 預設, 0 = 不等), waitLogMs:Number(預設 60000;非大於 0 之有效數字 ⇒ 預設) }
  * @returns {Array} 回傳 handles [{ i, fd, token }](可能少於 want)
  * @throws {Error} want 或 max 非整數、逾時取不到槽時拋出
  * @example
@@ -182,6 +183,9 @@ let holdersNote = (dir, max) => slotsStatus(dir, { max }).map((s) => `${s.slot}:
  */
 export let acquireSlots = (dir, { want = 1, max = 8, minWant = 1, timeoutMs = 3600000, waitLogMs = 60000 } = {}) => {
     checkCounts(want, max)
+    minWant = intOr(minWant, 1, { min: 1 })
+    timeoutMs = numOr(timeoutMs, 3600000, { use: 'nonnegative' })
+    waitLogMs = numOr(waitLogMs, 60000, { gt: 0 })
     fs.mkdirSync(dir, { recursive: true })
     recordMax(dir, max)
     sweepAux(dir)
@@ -189,7 +193,7 @@ export let acquireSlots = (dir, { want = 1, max = 8, minWant = 1, timeoutMs = 36
     let got = []
     for (;;) {
         for (let i = 0; i < max && got.length < want; i++) { let h = takeSlot(dir, i); if (h) { got.push(h) } }
-        if (got.length >= Math.min(want, Math.max(1, minWant))) { return got }
+        if (got.length >= Math.min(want, minWant)) { return got }
         let now = Date.now()
         if (now - t0 > timeoutMs) { releaseSlots(got); throw new Error(`worker 槽位逾時 ${timeoutMs} ms(${dir}:${max} 槽皆被占用;${holdersNote(dir, max)})`) }
         if (now - lastNote >= waitLogMs) { lastNote = now; waitNote(`等待槽位 ${path.basename(dir)} 已 ${Math.round((now - t0) / 1000)} 秒(要 ${want}、已得 ${got.length};${holdersNote(dir, max)})`) }
@@ -271,6 +275,7 @@ export let releaseSlots = (handles) => {
  * fs.rmSync(dir, { recursive: true, force: true })
  */
 export let slotsInUse = (dir, { max = 8 } = {}) => {
+    max = intOr(max, 8, { use: 'count' })
     if (!fs.existsSync(dir)) { return 0 }
     let n = 0
     for (let i = 0; i < max; i++) { let fd = path.join(dir, `s${i}`); if (fs.existsSync(fd) && !isDead(fd)) { n++ } }
@@ -297,6 +302,8 @@ export let slotsInUse = (dir, { max = 8 } = {}) => {
  * fs.rmSync(dir, { recursive: true, force: true })
  */
 export let slotsStatus = (dir, { max = 8, staleMs = 6 * 3600000 } = {}) => {
+    max = intOr(max, 8, { use: 'count' })
+    staleMs = numOr(staleMs, 6 * 3600000, { use: 'nonnegative' })
     let out = []
     if (!fs.existsSync(dir)) { return out }
     for (let i = 0; i < max; i++) {
@@ -330,6 +337,7 @@ export let slotsStatus = (dir, { max = 8, staleMs = 6 * 3600000 } = {}) => {
  * fs.rmSync(dir, { recursive: true, force: true })
  */
 export let reclaimDeadSlots = (dir, { max = 8 } = {}) => {
+    max = intOr(max, 8, { use: 'count' })
     if (!fs.existsSync(dir)) { return 0 }
     sweepAux(dir)
     let n = 0
