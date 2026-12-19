@@ -2,6 +2,7 @@ import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
 import { spawn, spawnSync } from 'child_process'
+import { pathToFileURL } from 'url'
 import _ from 'lodash-es'
 import { createRsi, checkCfg } from '../src/index.mjs'
 import { runJobs, reclaimJobDirs } from '../src/eval/runner.mjs'
@@ -9,7 +10,7 @@ import { acquireSlots, releaseSlots, slotsInUse, slotsStatus, reclaimDeadSlots, 
 import { withLock } from '../src/core/lock.mjs'
 import { makePaths } from '../src/core/paths.mjs'
 import { makeStore, STATUS } from '../src/tree/store.mjs'
-import { markerStale, generationCheck, HEARTBEAT_FILE } from '../src/loop/generation.mjs'
+import { markerStale, generationCheck, clearGenRequest, HEARTBEAT_FILE } from '../src/loop/generation.mjs'
 import { policyDevCheck } from '../src/loop/policyDev.mjs'
 import { extractTurning } from '../src/search/turning.mjs'
 import { makeArms } from '../src/search/arms.mjs'
@@ -24,9 +25,10 @@ import { CATALOG } from './tools/toyArms.mjs'
 import { makeTmp, FD_TEST } from './tools/tmpdir.mjs'
 
 
-//設定鍵之無效值處置(規則帳本〈設定鍵之無效值處置〉;CI01–CI18)
+//設定鍵之無效值處置(規則帳本〈設定鍵之無效值處置〉;CI01–CI28)
 //  無效值 = 型別或值域不合之值;選配設定之無效值退回預設;刪除範圍鍵(reclaimJobDirs 之 logDir / exclude、runJobs 之 tag)嚴格拋錯;
 //  決定刪除或回收時機之鍵(days、reclaimDays、staleMs、ttlMs、heartbeatStaleMs):給了而無效即拒(固定訊息、不回顯, 先於任何刪除), null / 未給 = 預設
+//  含上列鍵或刪除對象之選擇鍵之 opt / cfg 節本身:給了而非一般物件(原型為 Object.prototype 或 null)即拒, 先於任何刪除;null / 未給 = 未給(CI19–CI28)
 //  CI01 reclaimJobDirs 之 days:無效 ⇒ 拋錯且任何夾不動
 //  CI02 reclaimJobDirs 之 exclude / logDir / opt:無效 ⇒ 拋錯且不刪任何夾
 //  CI03 runJobs 之 tag:須為 jobs 夾之下層;無效 ⇒ 拋錯(他 tag 之夾不動);未給 ⇒ 預設
@@ -45,7 +47,23 @@ import { makeTmp, FD_TEST } from './tools/tmpdir.mjs'
 //  CI16 臂目錄之 maxCompose / requireReopenFor
 //  CI17 決定刪除時機之 cfg 鍵:無效 ⇒ createRsi 組裝期拒絕(不建狀態根)
 //  CI18 生成標記與策略請求之有效期邊界(預設 24 小時);escalateRounds 有效值照用;minRounds 預設 3
-//  起子程序或等持有者之案(CI03、CI04、CI06、CI07、CI09 系)置檔尾:快案先跑, --bail 可早停
+//  CI19 clearGenRequest 之第二參數非一般物件 ⇒ 拒絕且標記與殘鎖不動;只有 null / 未給 = 清除任何標記
+//  CI29 clearGenRequest 之選擇物件含未知之鍵 ⇒ 拒絕;所選(round / seen)皆未給 ⇒ 不刪
+//  CI30 runJobs 之路徑鍵(tmpDir、logDir、slots、slots.dir)給了而無效 ⇒ reject, 先於任何寫入(置檔尾)
+//  CI31 reclaimJobDirs 之 logDir / exclude 含 NUL ⇒ 拒絕且不刪
+//  CI32 createRsi / checkCfg / runnerOpt 之路徑鍵(root、tmpDir、runner.logDir)
+//  CI33 makePaths 之 root / opt / opt.tmp
+//  CI34 withLock 之 dir / name
+//  CI20 reclaimStale 之 opt 非一般物件 ⇒ 拒絕且認領不動
+//  CI21 makeStore 之 claims 節非一般物件 ⇒ 拒絕
+//  CI22 markerStale 之 opt 非一般物件 ⇒ 拒絕(有無標記皆拒)
+//  CI23 policyDevCheck 之 opt / cfg.policyDev 節非一般物件 ⇒ 拒絕且請求不動
+//  CI24 generationCheck 之 cfg.generation 節非一般物件 ⇒ 拒絕且標記不動
+//  CI25 接手判定(lastRound / resumableRound)之 cfg.generation 節非一般物件 ⇒ 拒絕
+//  CI26 withLock 之 opt 非一般物件 ⇒ 拒絕且不回收殘鎖、不建鎖夾、不執行臨界區
+//  CI27 runJobs 之 opt 非一般物件 ⇒ reject 且不回收工作夾、不派工
+//  CI28 cfg 之 claims / generation / policyDev / runner 節非一般物件 ⇒ createRsi 組裝期拒絕
+//  起子程序或等持有者之案(CI27、CI03、CI04、CI06、CI07、CI09 系)置檔尾:快案先跑, --bail 可早停
 const TOY = path.join(FD_TEST, 'tools', 'toy.mjs')
 let P = (x, y) => ({ kind: 'point', x, y })
 let sleep = (ms) => new Promise((r) => setTimeout(r, ms))
@@ -94,6 +112,33 @@ let deadPid = () => {
 //非負 / 正之有效數字以外之值(null / undefined 不在內:兩者 = 未給)
 const BAD_NONNEG = ['abc', NaN, '', -1, true, false, Infinity, {}, [], '0x10']
 const BAD_POSITIVE = [0, -1, '', 'abc', NaN, Infinity, true, {}, '0x10']
+//代物件而非一般物件之值(null / undefined 不在內:兩者 = 未給;false / 0 / '' 亦非物件)
+const NOT_PLAIN = [5, 86400000, 'r076', '', 0, false, true, Symbol('s'), [], new Map(), new Date(0)]
+//已撤銷之 Proxy:任何讀取皆拋錯(訊息字串不得內插它)
+let revoked = () => {
+    let r = Proxy.revocable({}, {})
+    r.revoke()
+    return r.proxy
+}
+//帶鍵之非一般物件(函數 / 類別實例 / 陣列):按鍵讀取會取得值, 須一律拒絕(函數之 name 唯讀 ⇒ 以 defineProperties 設)
+let withProps = (o, props) => Object.defineProperties(o, Object.fromEntries(Object.entries(props).map(([k, v]) => [k, { value: v, enumerable: true, configurable: true }])))
+let carriers = (props) => [withProps(() => {}, props), withProps(new (class Opt {})(), props), withProps([], props)]
+//整組壞值(帶 props 者置末)
+let badObjs = (props) => [...NOT_PLAIN, revoked(), ...carriers(props)]
+//拒絕(固定訊息、不回顯給定之值)且資料未動:先核 intact(修前紅之訊息即指出是被刪改而非僅沒拋), 再核訊息
+let refuses = (fn, name, intact, label) => {
+    let err = null
+    try {
+        fn()
+    }
+    catch (e) {
+        err = e
+    }
+    if (intact) {
+        assert.ok(intact(), `${label}:不得刪 / 改`)
+    }
+    assert.strictEqual(err && err.message, `invalid ${name}: must be a readable object`, label)
+}
 
 describe('設定鍵之無效值處置', function () {
     this.timeout(120000)
@@ -147,10 +192,10 @@ describe('設定鍵之無效值處置', function () {
             assert.throws(() => reclaimJobDirs(fdJobs, { days: 7, [k]: v }), new RegExp(`invalid opt\\.${k}`), `${k}=${JSON.stringify(v)}`)
             assert.deepStrictEqual([has(fdJobs, 'fresh'), has(fdJobs, 'old')], [true, true], `${k}=${JSON.stringify(v)}:不得刪`)
         }
-        for (let [i, v] of ['abc', 5, [1], true].entries()) {
+        for (let [i, v] of ['abc', 5, [1], true, revoked(), ...carriers({ days: 0 })].entries()) {
             let fdJobs = mkJobs(`ci02opt_${i}`)
-            assert.throws(() => reclaimJobDirs(fdJobs, v), /invalid opt/, JSON.stringify(v))
-            assert.strictEqual(has(fdJobs, 'old'), true)
+            assert.throws(() => reclaimJobDirs(fdJobs, v), /invalid opt/, `#${i}`)
+            assert.strictEqual(has(fdJobs, 'old'), true, `#${i}`)
         }
         //null / undefined 之 opt 與 logDir / exclude ⇒ 預設
         let d = mkJobs('ci02_null'); reclaimJobDirs(d, null)
@@ -276,7 +321,7 @@ describe('設定鍵之無效值處置', function () {
         let min = mk('ci12e', { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 })
         assert.deepStrictEqual(_.pick(min.budget, ['arms', 'novelty', 'global', 'rounds', 'workers', 'maxGlobalWorkers']), { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 })
         //optNum 之預設匯出 = 具名匯出(本套件之模組慣例)
-        assert.deepStrictEqual(Object.keys(optNum).sort(), ['budgetOf', 'intOr', 'numOr', 'strictNumOr'])
+        assert.deepStrictEqual(Object.keys(optNum).sort(), ['budgetOf', 'intOr', 'isPathStr', 'numOr', 'strictNumOr', 'strictObjOr', 'strictPathOr'])
         //budgetOf 之下限本身可用於覆寫(0 覆寫非 0 之預設)
         assert.deepStrictEqual(optNum.budgetOf({ arms: 1, novelty: 1, global: 1, rounds: 1 }, { arms: 0, novelty: 0, global: 0, rounds: 0 }), { arms: 0, novelty: 0, global: 0, rounds: 0 })
         //explore 之覆寫:無效 ⇒ 實例預算(計畫與未覆寫者同)
@@ -488,6 +533,376 @@ describe('設定鍵之無效值處置', function () {
         }
     })
 
+    it('CI19 clearGenRequest 之第二參數非一般物件 ⇒ 拒絕, 標記與殘鎖不動;只有 null / 未給 = 清除任何標記', () => {
+        let rsi = createRsi({ root: dirs('ci19'), domain: toy.makeDomain() }).init()
+        let fp = rsi.paths.genRequest
+        let put = () => fs.writeFileSync(fp, JSON.stringify({ at: new Date().toISOString(), round: 'r001' }))
+        put()
+        //拒絕先於取鎖:死持有者之殘鎖於拒絕時不得被回收
+        let fdLock = path.join(rsi.paths.policies, '.lock_policies')
+        let dead = deadPid()
+        fs.mkdirSync(fdLock, { recursive: true })
+        fs.writeFileSync(path.join(fdLock, 'owner'), `${dead} ${new Date().toISOString()} tok`)
+        let intact = () => fs.existsSync(fp) && fs.readFileSync(path.join(fdLock, 'owner'), 'utf8').startsWith(`${dead} `)
+        //字串代 { round }:原無條件刪除標記
+        refuses(() => clearGenRequest(rsi, 'r076'), 'opt', intact, 'clearGenRequest(rsi, \'r076\')')
+        for (let [i, v] of badObjs({ round: 'r001' }).entries()) {
+            refuses(() => rsi.clearGenRequest(v), 'opt', intact, `rsi #${i}`)
+            refuses(() => clearGenRequest(rsi, v), 'opt', intact, `直呼 #${i}`)
+        }
+        fs.rmSync(fdLock, { recursive: true, force: true })
+        for (let [i, call] of [() => rsi.clearGenRequest(), () => rsi.clearGenRequest(null), () => rsi.clearGenRequest(undefined), () => clearGenRequest(rsi), () => clearGenRequest(rsi, null), () => clearGenRequest(rsi, undefined)].entries()) {
+            put()
+            assert.strictEqual(call().cleared, true, `#${i}`)
+            assert.strictEqual(fs.existsSync(fp), false, `#${i}`)
+        }
+        put()
+        assert.strictEqual(rsi.clearGenRequest({ round: 'r099' }).cleared, false, '他輪之 round 不刪')
+        assert.strictEqual(rsi.clearGenRequest(Object.assign(Object.create(null), { round: 'r001' })).cleared, true, '無原型之物件照讀')
+    })
+
+    it('CI29 clearGenRequest 之選擇物件:含 round / seen 以外之鍵 ⇒ 拒絕;所選皆未給 ⇒ 不刪;只選者照刪', () => {
+        let rsi = createRsi({ root: dirs('ci29'), domain: toy.makeDomain() }).init()
+        let fp = rsi.paths.genRequest
+        let marker = { at: new Date().toISOString(), round: 'r001' }
+        let put = () => fs.writeFileSync(fp, JSON.stringify(marker))
+        put()
+        //拒絕與「未指定」皆先於取鎖:死持有者之殘鎖不得被回收
+        let fdLock = path.join(rsi.paths.policies, '.lock_policies')
+        let dead = deadPid()
+        fs.mkdirSync(fdLock, { recursive: true })
+        fs.writeFileSync(path.join(fdLock, 'owner'), `${dead} ${new Date().toISOString()} tok`)
+        let intact = () => fs.existsSync(fp) && fs.readFileSync(path.join(fdLock, 'owner'), 'utf8').startsWith(`${dead} `)
+        //拼錯 / 多出之鍵(原:讀不到 round / seen ⇒ 無條件刪)
+        let unknown = [{ Round: 'r076' }, { round: 'r001', Round: 'x' }, { roundName: 'r001' }, { Seen: marker }, { seen: marker, extra: 1 }, { round: undefined, rounds: 'r001' }, Object.assign(Object.create(null), { Round: 'r001' })]
+        for (let [i, v] of unknown.entries()) {
+            for (let call of [() => rsi.clearGenRequest(v), () => clearGenRequest(rsi, v)]) {
+                let err = null
+                try {
+                    call()
+                }
+                catch (e) {
+                    err = e
+                }
+                assert.ok(intact(), `#${i}:不得刪 / 改`)
+                assert.strictEqual(err && err.message, 'invalid opt: unknown key (allowed: round, seen)', `#${i}`)
+            }
+        }
+        //白名單內之鍵而所選皆未給(原:{ round: undefined } / {} ⇒ 無條件刪)
+        let none = [{}, { round: undefined }, { round: null }, { seen: undefined }, { seen: null }, { round: undefined, seen: undefined }, { round: null, seen: null }, Object.create(null)]
+        for (let [i, v] of none.entries()) {
+            for (let call of [() => rsi.clearGenRequest(v), () => clearGenRequest(rsi, v)]) {
+                let r = call()
+                assert.ok(intact(), `#${i}:不得刪 / 改`)
+                assert.strictEqual(r.cleared, false, `#${i}`)
+                assert.match(r.why, /未指定刪除對象/, `#${i}`)
+                assert.strictEqual(r.marker.round, 'r001', `#${i}:仍回現有之標記`)
+            }
+        }
+        //所選皆未給時, 讀不到之標記檔亦不清(原:視為無標記而刪檔)
+        fs.writeFileSync(fp, '不是 JSON')
+        assert.strictEqual(rsi.clearGenRequest({ round: undefined }).cleared, false)
+        assert.strictEqual(fs.existsSync(fp), true, '未指定對象 ⇒ 任何檔都不動')
+        fs.rmSync(fdLock, { recursive: true, force: true })
+        //只選者:explore 之形 { round, seen } 照舊;seen 單獨照舊
+        put()
+        assert.strictEqual(rsi.clearGenRequest({ round: 'r001', seen: null }).cleared, true, 'round 命中')
+        put()
+        assert.strictEqual(rsi.clearGenRequest({ round: undefined, seen: marker }).cleared, true, '與 seen 同一份')
+        put()
+        assert.strictEqual(rsi.clearGenRequest({ round: 'r002', seen: null }).cleared, false)
+        assert.strictEqual(fs.existsSync(fp), true)
+    })
+
+    it('CI20 reclaimStale 之 opt 非一般物件 ⇒ 拒絕且認領不動;null / 未給 = 實例值', () => {
+        let paths = makePaths(dirs('ci20'))
+        paths.ensure()
+        let store = makeStore({ paths, domain: toy.makeDomain() })
+        let n = 0
+        let claimed = (ageMs) => {
+            let id = `c${n++}`
+            store.claimNodes([{ id, spec: P(n, n) }], { round: 1, by: 'me' })
+            let node = store.getNode(id)
+            node.claim.pid = null; node.claim.at = new Date(Date.now() - ageMs).toISOString()
+            store.putNode(node)
+            return id
+        }
+        let old = claimed(3 * 3600000)
+        for (let [i, v] of badObjs({ staleMs: 0 }).entries()) {
+            refuses(() => store.reclaimStale(v), 'opt', () => store.getNode(old).status === STATUS.PLANNED, `#${i}`)
+        }
+        assert.ok(store.reclaimStale(null).includes(old), 'null ⇒ 實例值(2 小時)')
+        let o2 = claimed(3 * 3600000)
+        assert.ok(store.reclaimStale().includes(o2), '未給 ⇒ 實例值')
+        let o3 = claimed(5000)
+        assert.ok(store.reclaimStale(Object.assign(Object.create(null), { staleMs: 0 })).includes(o3), '無原型之物件照讀')
+    })
+
+    it('CI21 makeStore 之 claims 節非一般物件 ⇒ 拒絕;null / 未給 / {} = 2 小時', () => {
+        let paths = makePaths(dirs('ci21'))
+        paths.ensure()
+        let domain = toy.makeDomain()
+        for (let [i, v] of badObjs({ staleMs: 0 }).entries()) {
+            refuses(() => makeStore({ paths, domain, claims: v }), 'claims', null, `#${i}`)
+        }
+        for (let [i, v] of [null, undefined, {}].entries()) {
+            let store = makeStore({ paths, domain, claims: v })
+            let id = `ok${i}`
+            store.claimNodes([{ id, spec: P(i, 0) }], { round: 1, by: 'me' })
+            let node = store.getNode(id)
+            node.claim.pid = null; node.claim.at = new Date(Date.now() - 3 * 3600000).toISOString()
+            store.putNode(node)
+            assert.ok(store.reclaimStale().includes(id), `#${i} ⇒ 2 小時:逾者回收`)
+        }
+    })
+
+    it('CI22 markerStale 之 opt 非一般物件 ⇒ 拒絕(有無標記皆拒);null / 未給 = 預設', () => {
+        let fd = dirs('ci22')
+        fs.mkdirSync(fd, { recursive: true })
+        let m = { pid: process.pid, roundDir: fd }
+        fs.writeFileSync(path.join(fd, HEARTBEAT_FILE), JSON.stringify({ pid: process.pid, beatAt: new Date(Date.now() - 3 * 3600000).toISOString() }))
+        for (let [i, v] of badObjs({ alive: () => true }).entries()) {
+            refuses(() => markerStale(m, null, v), 'opt', null, `#${i}`)
+            refuses(() => markerStale(null, null, v), 'opt', null, `無標記 #${i}`)
+        }
+        for (let [i, v] of [null, undefined, {}, Object.create(null)].entries()) {
+            assert.ok(markerStale(m, null, v), `#${i} ⇒ 預設 2 小時:停 3 小時者失效`)
+        }
+    })
+
+    it('CI23 policyDevCheck 之 opt 與 cfg.policyDev 節非一般物件 ⇒ 拒絕且既有請求不動', async () => {
+        let rsi = createRsi({ root: dirs('ci23'), domain: toy.makeDomain(), budget: { arms: 2, novelty: 1 }, policyDev: { minRounds: 1 } }).init()
+        let ex = await rsi.explore({})
+        let sums = Array.from({ length: 3 }, () => ({ at: new Date().toISOString(), ladderGe1: 1, nExecuted: 1 }))
+        assert.ok(policyDevCheck(rsi, ex.fd, sums), '前提:寫出開發請求')
+        //48 小時前之請求:有效值下會被改寫
+        let m = JSON.parse(fs.readFileSync(rsi.paths.devRequest, 'utf8'))
+        fs.writeFileSync(rsi.paths.devRequest, JSON.stringify({ ...m, at: new Date(Date.now() - 48 * 3600000).toISOString() }))
+        let before = fs.readFileSync(rsi.paths.devRequest, 'utf8')
+        let intact = () => fs.readFileSync(rsi.paths.devRequest, 'utf8') === before
+        for (let [i, v] of badObjs({ minRounds: 1 }).entries()) {
+            refuses(() => policyDevCheck(rsi, ex.fd, sums, v), 'opt', intact, `直呼 #${i}`)
+            refuses(() => rsi.policyDevCheck(ex.fd, sums, v), 'opt', intact, `rsi #${i}`)
+        }
+        for (let [i, v] of badObjs({ minRounds: 1 }).entries()) {
+            rsi.cfg.policyDev = v
+            refuses(() => policyDevCheck(rsi, ex.fd, sums), 'cfg.policyDev', intact, `cfg.policyDev #${i}`)
+            refuses(() => policyDevCheck(rsi, ex.fd, sums, { minRounds: 1 }), 'cfg.policyDev', intact, `cfg.policyDev(給 opt)#${i}`)
+        }
+        rsi.cfg.policyDev = 5
+        refuses(() => policyDevCheck(rsi, ex.fd, []), 'cfg.policyDev', intact, '未達觸發條件亦拒')
+        rsi.cfg.policyDev = null
+        assert.ok(policyDevCheck(rsi, ex.fd, sums, null), 'null ⇒ 預設 24 小時:48 小時前之請求已過期而改寫(上列之拒絕確實擋住了改寫)')
+    })
+
+    it('CI24 generationCheck 之 cfg.generation 節非一般物件 ⇒ 拒絕且既有標記不動', async () => {
+        let rsi = createRsi({ root: dirs('ci24'), domain: toy.makeDomain(), budget: { arms: 2, novelty: 1 } }).init()
+        let ex = await rsi.explore({})
+        let debt = { need: 2, got: 0, debt: 2 }
+        assert.ok(generationCheck(rsi, ex.fd, { debt }).fp, '前提:首次寫出')
+        let m = JSON.parse(fs.readFileSync(rsi.paths.genRequest, 'utf8'))
+        fs.writeFileSync(rsi.paths.genRequest, JSON.stringify({ ...m, at: new Date(Date.now() - 48 * 3600000).toISOString() }))
+        let before = fs.readFileSync(rsi.paths.genRequest, 'utf8')
+        let intact = () => fs.readFileSync(rsi.paths.genRequest, 'utf8') === before
+        for (let [i, v] of badObjs({ ttlMs: 0 }).entries()) {
+            rsi.cfg.generation = v
+            refuses(() => generationCheck(rsi, ex.fd, { debt }), 'cfg.generation', intact, `#${i}`)
+        }
+        rsi.cfg.generation = 5
+        refuses(() => generationCheck(rsi, ex.fd, { debt: { debt: 0, need: 0 } }), 'cfg.generation', intact, '無欠額亦拒')
+        rsi.cfg.generation = null
+        assert.ok(generationCheck(rsi, ex.fd, { debt }).fp, 'null ⇒ 預設 24 小時:48 小時前之標記已過期而接手(上列之拒絕確實擋住了改寫)')
+    })
+
+    it('CI25 接手判定之 cfg.generation 節非一般物件 ⇒ lastRound / resumableRound 拒絕;null = 預設', () => {
+        let rsi = createRsi({ root: dirs('ci25'), domain: toy.makeDomain(), resume: true }).init()
+        let fd = path.join(rsi.paths.rounds, 'r001')
+        fs.mkdirSync(fd, { recursive: true })
+        fs.writeFileSync(path.join(fd, 'plan.json'), JSON.stringify({ resumable: { v: 1 }, items: [] }))
+        assert.strictEqual(rsi.lastRound().why, 'empty', '前提:開著之輪, 進到心跳判定之後')
+        for (let [i, v] of badObjs({ heartbeatStaleMs: 1 }).entries()) {
+            rsi.cfg.generation = v
+            refuses(() => rsi.lastRound(), 'cfg.generation', null, `lastRound #${i}`)
+            refuses(() => rsi.resumableRound(), 'cfg.generation', null, `resumableRound #${i}`)
+        }
+        rsi.cfg.generation = null
+        assert.strictEqual(rsi.lastRound().why, 'empty')
+    })
+
+    it('CI26 withLock 之 opt 非一般物件 ⇒ 拒絕, 不回收殘鎖、不建鎖夾、不執行臨界區;null / 未給 = 缺 dir', () => {
+        let dir = dirs('ci26')
+        let fd = path.join(dir, '.lock_tree')
+        let dead = deadPid()
+        fs.mkdirSync(fd, { recursive: true })
+        fs.writeFileSync(path.join(fd, 'owner'), `${dead} ${new Date().toISOString()} tok`)
+        let ran = false
+        let act = () => {
+            ran = true
+        }
+        let intact = () => !ran && fs.readFileSync(path.join(fd, 'owner'), 'utf8').startsWith(`${dead} `)
+        for (let [i, v] of badObjs({ dir, name: 'tree', staleMs: 1 }).entries()) {
+            refuses(() => withLock(act, v), 'opt', intact, `#${i}`)
+        }
+        for (let v of [null, undefined]) {
+            assert.throws(() => withLock(act, v), { message: 'withLock: 缺 dir' }, `${v} ⇒ 未給`)
+        }
+        assert.strictEqual(withLock(() => 7, Object.assign(Object.create(null), { dir: dirs('ci26ok') })), 7, '無原型之物件照讀')
+        let fdOk = dirs('ci26name')
+        assert.strictEqual(withLock(() => fs.existsSync(path.join(fdOk, '.lock_tree')), { dir: fdOk }), true, '未給 name ⇒ 鎖名 tree')
+    })
+
+    it('CI28 cfg 之 claims / generation / policyDev / runner 節非一般物件 ⇒ createRsi 組裝期拒絕(不建狀態根);null / 未給 / 一般物件照收', () => {
+        let domain = toy.makeDomain()
+        let n = 0
+        for (let sec of ['claims', 'generation', 'policyDev', 'runner']) {
+            for (let [i, v] of badObjs({ staleMs: 0, ttlMs: 0, reclaimDays: 0 }).entries()) {
+                let root = dirs(`ci28_${n++}`)
+                assert.throws(() => createRsi({ root, domain, [sec]: v }), { message: `createRsi: invalid cfg.${sec}: must be a readable object` }, `${sec} #${i}`)
+                assert.strictEqual(fs.existsSync(root), false, `${sec} #${i}:拒絕先於建立狀態根`)
+                assert.deepStrictEqual(checkCfg({ [sec]: v }).notes.map((x) => [x.key, x.fatal]), [[`cfg.${sec}`, true]], `${sec} #${i}`)
+            }
+            for (let v of [null, undefined, {}, Object.create(null)]) {
+                assert.ok(createRsi({ root: dirs(`ci28_ok_${n++}`), domain, [sec]: v }), `${sec}=${v === null ? 'null' : typeof v}`)
+                assert.deepStrictEqual(checkCfg({ [sec]: v }).notes, [])
+            }
+        }
+        assert.throws(() => createRsi({ root: dirs('ci28_multi'), domain, claims: 5, runner: 'x' }), { message: 'createRsi: invalid cfg.claims: must be a readable object\ncreateRsi: invalid cfg.runner: must be a readable object' })
+        //組裝後改成非一般物件:runnerOpt(explore 取 reclaimDays / keepDir 之處)亦拒
+        let rsi = createRsi({ root: dirs('ci28_rt'), domain })
+        for (let [i, v] of badObjs({ keepDir: false, reclaimDays: 0 }).entries()) {
+            rsi.cfg.runner = v
+            refuses(() => rsi.runnerOpt(), 'cfg.runner', null, `runnerOpt #${i}`)
+        }
+        rsi.cfg.runner = null
+        assert.strictEqual(rsi.runnerOpt().keepDir, true, 'null ⇒ 未給:保留工作夾')
+    })
+
+    it('CI31 reclaimJobDirs 之 logDir / exclude 含 NUL ⇒ 拋固定訊息, 任何夾都不動', () => {
+        let nul = 'a\0b'
+        let a = mkJobs('ci31_log')
+        assert.throws(() => reclaimJobDirs(a, { days: 0, logDir: nul }), { message: 'invalid opt.logDir: must be a non-empty string' })
+        assert.deepStrictEqual([has(a, 'fresh'), has(a, 'old')], [true, true], 'logDir 含 NUL ⇒ 不刪')
+        let b = mkJobs('ci31_ex')
+        assert.throws(() => reclaimJobDirs(b, { days: 0, exclude: [path.join(b, 'old'), nul] }), { message: 'invalid opt.exclude: must be an array of non-empty strings' })
+        assert.deepStrictEqual([has(b, 'fresh'), has(b, 'old')], [true, true], 'exclude 含 NUL ⇒ 不刪')
+    })
+
+    it('CI32 createRsi / checkCfg 之路徑鍵(root、tmpDir、runner.logDir)給了而無效 ⇒ 組裝期拒絕;null / 未給 = 預設;runnerOpt 同', () => {
+        let domain = toy.makeDomain()
+        let n = 0
+        let bad = ['', 0, false, true, 5, {}, [], 'a\0b', Object('x')]
+        for (let [i, v] of bad.entries()) {
+            let message = 'createRsi: invalid cfg.tmpDir: must be a non-empty string'
+            let root = dirs(`ci32_tmp_${n++}`)
+            assert.throws(() => createRsi({ root, domain, tmpDir: v }), { message }, `tmpDir #${i}`)
+            assert.strictEqual(fs.existsSync(root), false, `tmpDir #${i}:拒絕先於建立狀態根`)
+            assert.deepStrictEqual(checkCfg({ tmpDir: v }).notes.map((x) => [x.key, x.fatal]), [['cfg.tmpDir', true]], `tmpDir #${i}`)
+        }
+        for (let [i, v] of bad.entries()) {
+            let message = 'createRsi: invalid cfg.runner.logDir: must be a non-empty string'
+            let root = dirs(`ci32_log_${n++}`)
+            assert.throws(() => createRsi({ root, domain, runner: { keepDir: false, logDir: v } }), { message }, `logDir #${i}`)
+            assert.strictEqual(fs.existsSync(root), false, `logDir #${i}:拒絕先於建立狀態根`)
+            assert.deepStrictEqual(checkCfg({ runner: { logDir: v } }).notes.map((x) => [x.key, x.fatal]), [['cfg.runner.logDir', true]], `logDir #${i}`)
+        }
+        //root:假值照舊報「缺 root」;其餘無效值以固定訊息拒(原:truthy 非字串拋原生 TypeError 並回顯值;含 NUL 照收)
+        for (let v of ['', 0, false, null, undefined]) {
+            assert.throws(() => createRsi({ root: v, domain }), { message: 'createRsi: 缺 root(狀態根目錄)' }, `root=${String(v)}`)
+        }
+        for (let [i, v] of [true, 5, {}, [], 'a\0b', Object('x')].entries()) {
+            assert.throws(() => createRsi({ root: v, domain }), { message: 'createRsi: invalid cfg.root: must be a non-empty string' }, `root #${i}`)
+        }
+        for (let v of [null, undefined]) {
+            let root = dirs(`ci32_ok_${n++}`)
+            let rsi = createRsi({ root, domain, tmpDir: v, runner: { logDir: v } })
+            assert.strictEqual(rsi.paths.tmp, path.join(path.resolve(root), 'tmp'), `${v} ⇒ <root>/tmp`)
+            assert.strictEqual(rsi.runnerOpt().logDir, null, `${v} ⇒ 不歸檔`)
+            assert.deepStrictEqual(checkCfg({ tmpDir: v, runner: { logDir: v } }).notes, [])
+        }
+        //有效值照舊
+        let rsi = createRsi({ root: dirs('ci32_ok'), domain, tmpDir: dirs('ci32_ok_tmp'), runner: { logDir: dirs('ci32_ok_log') } })
+        assert.strictEqual(rsi.paths.tmp, path.resolve(dirs('ci32_ok_tmp')))
+        assert.strictEqual(rsi.runnerOpt().logDir, dirs('ci32_ok_log'))
+        //同一節之 reclaimDays:給了即原樣轉交 runJobs(含 0);未給 ⇒ 不帶此鍵(runJobs 取其預設)
+        assert.strictEqual('reclaimDays' in rsi.runnerOpt(), false, '未給 ⇒ 不帶')
+        for (let v of [0, 3]) {
+            rsi.cfg.runner = { reclaimDays: v }
+            assert.strictEqual(rsi.runnerOpt().reclaimDays, v, `reclaimDays=${v}`)
+        }
+        //組裝後改成無效值:runnerOpt(explore 取之)亦拒
+        for (let [i, v] of bad.entries()) {
+            rsi.cfg.runner = { logDir: v }
+            assert.throws(() => rsi.runnerOpt(), { message: 'invalid cfg.runner.logDir: must be a non-empty string' }, `runnerOpt #${i}`)
+        }
+    })
+
+    it('CI33 makePaths 之 root / opt / opt.tmp 給了而無效 ⇒ 拒絕;opt 之 null / 未給 = 預設', () => {
+        let root = dirs('ci33')
+        let dflt = path.join(path.resolve(root), 'tmp')
+        for (let [i, v] of [...NOT_PLAIN, revoked()].entries()) {
+            assert.throws(() => makePaths(root, v), { message: 'invalid opt: must be a readable object' }, `opt #${i}`)
+        }
+        for (let [i, v] of ['', 0, false, true, 5, {}, [], 'a\0b', Object('x')].entries()) {
+            assert.throws(() => makePaths(root, { tmp: v }), { message: 'invalid opt.tmp: must be a non-empty string' }, `tmp #${i}`)
+        }
+        for (let [i, v] of [true, 5, {}, [], 'a\0b', Object('x')].entries()) {
+            assert.throws(() => makePaths(v), { message: 'invalid root: must be a non-empty string' }, `root #${i}`)
+        }
+        for (let v of ['', 0, false, null, undefined]) {
+            assert.throws(() => makePaths(v), { message: 'makePaths: 缺 root' }, `root=${String(v)}`)
+        }
+        for (let v of [null, undefined, {}, { tmp: null }, { tmp: undefined }]) {
+            assert.strictEqual(makePaths(root, v).tmp, dflt)
+        }
+        assert.strictEqual(makePaths(root, { tmp: dirs('ci33_t') }).tmp, path.resolve(dirs('ci33_t')))
+        assert.strictEqual(fs.existsSync(root), false, 'makePaths 不寫任何東西')
+    })
+
+    it('CI34 withLock 之 dir / name 給了而無效 ⇒ 拒絕, 不建任何夾、不執行臨界區;name 之 null = 預設', () => {
+        let ran = 0
+        let fn = () => ++ran
+        let bads = (base) => [5, true, {}, [], 'a\0b', Buffer.from(path.join(base, 'buf')), pathToFileURL(path.join(base, 'url'))]
+        let base = dirs('ci34_dir')
+        fs.mkdirSync(base, { recursive: true })
+        for (let [i, v] of bads(base).entries()) {
+            let err = null
+            try {
+                withLock(fn, { dir: v })
+            }
+            catch (e) {
+                err = e
+            }
+            assert.deepStrictEqual(fs.readdirSync(base), [], `dir #${i}:不建任何夾`)
+            assert.strictEqual(err && err.message, 'invalid opt.dir: must be a non-empty string', `dir #${i}`)
+        }
+        for (let v of ['', 0, false, null, undefined]) {
+            assert.throws(() => withLock(fn, { dir: v }), { message: 'withLock: 缺 dir' }, `dir=${String(v)}`)
+        }
+        for (let [i, v] of ['', 0, false, true, 5, {}, [], Symbol('s'), 'a\0b', Object('x')].entries()) {
+            let dir = dirs(`ci34_name_${i}`)
+            let err = null
+            try {
+                withLock(fn, { dir, name: v })
+            }
+            catch (e) {
+                err = e
+            }
+            assert.strictEqual(fs.existsSync(dir), false, `name #${i}:不建任何夾`)
+            assert.strictEqual(err && err.message, 'invalid opt.name: must be a non-empty string', `name #${i}`)
+        }
+        assert.strictEqual(ran, 0, '臨界區未執行')
+        //name 之 null / 未給 = 預設鎖名(原 null ⇒ '.lock_null')
+        for (let v of [null, undefined]) {
+            let dir = dirs(`ci34_dflt_${v}`)
+            let seen = null
+            withLock(() => {
+                seen = fs.readdirSync(dir)
+            }, { dir, name: v })
+            assert.deepStrictEqual(seen, ['.lock_tree'], `name=${v}`)
+        }
+        assert.strictEqual(withLock(fn, { dir: dirs('ci34_ok'), name: 'x' }), 1)
+    })
+
     it('CI15 accept 之 margin / floor 無效 ⇒ 預設;simulate / evaluatePolicy 之模擬鍵無效 ⇒ 預設', () => {
         let cur = { heldOutMean: 10, inSample: { J: 10 } }
         let cand = { heldOutMean: 10.4, inSample: { J: 10 } }
@@ -554,6 +969,89 @@ describe('設定鍵之無效值處置', function () {
         let childrenOf = () => _.range(4).map((i) => ({ op, spec: P(i, 0) }))
         for (let max of [undefined, null, 'abc', -1]) { assert.strictEqual(two.compose(['tag'], P(0, 9), { childrenOf, max }).specs.length, 2, `max=${String(max)}`) }
         assert.strictEqual(two.compose(['tag'], P(0, 9), { childrenOf, max: 3 }).specs.length, 3)
+    })
+
+    it('CI27 runJobs 之 opt 非一般物件 ⇒ reject 固定訊息, 不回收逾期之工作夾、不派工;null / 未給 = 預設', async () => {
+        let jobs = [{ id: 'a', spec: P(1, 1) }]
+        let message = 'invalid opt: must be a readable object'
+        //帶鍵之非物件:若照讀, 會以 spawn 派工並回收逾期之 tag 夾
+        let n = 0
+        for (let mk of [(p) => withProps(() => {}, p), (p) => withProps(new (class Opt {})(), p), (p) => withProps([], p)]) {
+            let tmpDir = path.join(t.dir, `ci27_${n++}`, 'tmp')
+            let other = path.join(tmpDir, 'jobs', 'other')
+            fs.mkdirSync(other, { recursive: true })
+            fs.writeFileSync(path.join(other, 'queue_a.json'), '[]')
+            ageFile(path.join(other, 'queue_a.json'), 10)
+            let v = mk({ mode: 'spawn', evaluatorModule: TOY, workers: 1, tmpDir, keepDir: false, reclaimDays: 1 })
+            let err = null
+            try {
+                let r = await runJobs(jobs, v)
+                r.commit()
+            }
+            catch (e) {
+                err = e
+            }
+            assert.strictEqual(fs.existsSync(other), true, `帶鍵 #${n}:逾期之工作夾不得被回收`)
+            assert.strictEqual(err && err.message, message, `帶鍵 #${n}`)
+        }
+        for (let [i, v] of [...NOT_PLAIN, revoked()].entries()) {
+            await assert.rejects(runJobs(jobs, v), { message }, `#${i}`)
+        }
+        await assert.rejects(runJobs([], 5), { message }, '無 job 亦拒')
+        for (let v of [null, undefined]) {
+            assert.strictEqual((await runJobs([], v)).nWorkers, 0, `${v} ⇒ 未給`)
+        }
+    })
+
+    it('CI30 runJobs 之路徑鍵(tmpDir、logDir、slots、slots.dir)給了而無效 ⇒ reject 固定訊息, 先於任何寫入;null / 未給 = 預設', async () => {
+        let jobs = [{ id: 'a', spec: P(1, 1) }]
+        let bad = ['', 0, false, true, 5, {}, [], 'a\0b', Object('x')]
+        let badSlots = [0, false, '', true, 5, 'x', [], new Map()]
+        let badDirs = [{}, { max: 2 }, { dir: null }, { dir: '' }, { dir: 5 }, { dir: 'a\0b' }]
+        let cases = [
+            ...bad.map((v) => ['opt.tmpDir', 'must be a non-empty string', (dir) => ({ tmpDir: v })]),
+            ...bad.map((v) => ['opt.logDir', 'must be a non-empty string', (dir) => ({ tmpDir: path.join(dir, 'tmp'), keepDir: false, logDir: v })]),
+            ...badSlots.map((v) => ['opt.slots', 'must be a readable object', (dir) => ({ tmpDir: path.join(dir, 'tmp'), slots: v })]),
+            ...badDirs.map((v) => ['opt.slots.dir', 'must be a non-empty string', (dir) => ({ tmpDir: path.join(dir, 'tmp'), slots: v })]),
+        ]
+        //預設之 tmpDir 為 <cwd>/tmp:於空夾內執行, 「先於任何寫入」= 該夾仍空
+        let cwd = process.cwd()
+        try {
+            for (let [i, [name, must, mk]] of cases.entries()) {
+                let dir = dirs(`ci30_${i}`)
+                fs.mkdirSync(dir, { recursive: true })
+                process.chdir(dir)
+                let o = { mode: 'spawn', evaluatorModule: TOY, workers: 1, ...mk(dir) }
+                let err = null
+                try {
+                    await runJobs(jobs, o)
+                }
+                catch (e) {
+                    err = e
+                }
+                assert.deepStrictEqual(fs.readdirSync(dir), [], `#${i} ${name}:拒絕先於任何寫入`)
+                assert.strictEqual(err && err.message, `invalid ${name}: ${must}`, `#${i}`)
+                await assert.rejects(runJobs([], o), { message: `invalid ${name}: ${must}` }, `#${i} 無 job 亦拒`)
+                await assert.rejects(runJobs(jobs, { ...o, mode: 'inProcess', evaluate: async () => ({}) }), { message: `invalid ${name}: ${must}` }, `#${i} inProcess 亦拒`)
+            }
+            //null / 未給 = 預設(<cwd>/tmp、不歸檔、無槽位限制)
+            let dir = dirs('ci30_nil')
+            fs.mkdirSync(dir, { recursive: true })
+            process.chdir(dir)
+            let r = await runJobs(jobs, { mode: 'spawn', evaluatorModule: TOY, workers: 1, tmpDir: null, logDir: null, slots: null, keepDir: false, reclaimDays: 0, tag: 'nil' })
+            assert.strictEqual(r.results.get('a').ok, true)
+            assert.strictEqual(r.fd, path.join(dir, 'tmp', 'jobs', 'nil'))
+            assert.strictEqual(r.commit().removed, true)
+            //有效值照舊:tmpDir / logDir / slots.dir
+            let ok = await runJobs(jobs, { mode: 'spawn', evaluatorModule: TOY, workers: 1, tmpDir: dirs('ci30_okTmp'), logDir: dirs('ci30_okLog'), slots: { dir: dirs('ci30_okSlots'), max: 1 }, keepDir: false, reclaimDays: 0, tag: 'ok' })
+            assert.strictEqual(ok.results.get('a').ok, true)
+            assert.strictEqual(ok.commit().removed, true)
+            assert.strictEqual(fs.existsSync(path.join(dirs('ci30_okLog'), 'ok.log')), true)
+            assert.strictEqual(fs.existsSync(dirs('ci30_okSlots')), true)
+        }
+        finally {
+            process.chdir(cwd)
+        }
     })
 
     it('CI03 runJobs 之 tag 須為 jobs 夾之下層:無效 ⇒ 拋錯且他 tag 之夾保留;未給 / undefined ⇒ 預設', async () => {

@@ -226,7 +226,7 @@ describe('core/writeRoot:寫域守門', function () {
             await assert.rejects(rsi.explore({ by: 'sbx' }), isGuard)
             assert.deepEqual(fs.readdirSync(path.join(prod, 'rounds')), [], '未建輪夾')
             assert.equal(rsi.store.listIndex().length, 0, '未寫樹')
-            assert.throws(() => rsi.clearGenRequest({}), isGuard, '清除生成請求之標記亦守')
+            assert.throws(() => rsi.clearGenRequest(), isGuard, '清除生成請求之標記亦守')
             fs.rmSync(rsi.paths.current)
             assert.throws(() => rsi.init(), isGuard, 'init 之策略檔亦守')
         }

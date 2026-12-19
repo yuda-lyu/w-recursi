@@ -8,7 +8,7 @@ import size from 'lodash-es/size.js'
 import some from 'lodash-es/some.js'
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
-import { intOr, strictNumOr } from '../core/optNum.mjs'
+import { intOr, strictNumOr, strictObjOr } from '../core/optNum.mjs'
 import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson } from '../core/jsonl.mjs'
 import { nowIso } from '../core/canonical.mjs'
@@ -190,9 +190,9 @@ export let markerRoundDirOf = (m, paths) => {
  *
  * @param {Object|null} m 輸入標記
  * @param {Object|null} paths 輸入 makePaths 之回傳
- * @param {Object} [opt={}] 輸入 { alive:Function(pid 存活判定,預設 pidAlive), now:Number, heartbeatStaleMs:Number }(供單元注入);heartbeatStaleMs:null / 未給 = 2 小時,給了而非大於 0 之有效數字 ⇒ 拋錯
+ * @param {Object} [opt={}] 輸入 { alive:Function(pid 存活判定,預設 pidAlive), now:Number, heartbeatStaleMs:Number }(供單元注入);heartbeatStaleMs:null / 未給 = 2 小時,給了而非大於 0 之有效數字 ⇒ 拋錯;opt 本身 null / 未給 = 未給,給了而非一般物件 ⇒ 拋錯
  * @returns {String|null} 回傳失效理由(失效)或 null(有效)
- * @throws {Error} heartbeatStaleMs 給了而無效時拋出
+ * @throws {Error} opt 給了而非一般物件、heartbeatStaleMs 給了而無效時拋出
  * @example
  * let m = { pid: 12, roundDir: path.join('x', 'r001') }
  * console.log(markerStale(m, null, { alive: () => false }).startsWith('持有者 pid 12 已死'))
@@ -201,7 +201,8 @@ export let markerRoundDirOf = (m, paths) => {
  * console.log(markerStale(m, null, { alive: () => true }))
  * // => null
  */
-export let markerStale = (m, paths, { alive = pidAlive, now = Date.now(), heartbeatStaleMs = HEARTBEAT_STALE_MS } = {}) => {
+export let markerStale = (m, paths, opt = {}) => {
+    let { alive = pidAlive, now = Date.now(), heartbeatStaleMs = HEARTBEAT_STALE_MS } = strictObjOr(opt, {}, 'opt') //含 heartbeatStaleMs ⇒ opt 非一般物件即拒
     //心跳停滯上限決定標記何時被接手(回收):null / 未給 = 預設;給了而無效 ⇒ 拋錯(REC-25;'' / NaN 原使 `now - t > 上限` 之比較恆偽或恆真);無標記時亦拒
     heartbeatStaleMs = strictNumOr(heartbeatStaleMs, HEARTBEAT_STALE_MS, 'opt.heartbeatStaleMs', { gt: 0 })
     if (!m) { return null }
@@ -331,7 +332,7 @@ export let earlyEmbedOf = (domain, { debt, turning = null, plan = null, streak =
  * @param {String} fdRound 輸入本輪夾
  * @param {Object} [o={}] 輸入 { debt:Object(必填), turning, plan, sums:Array }
  * @returns {Object|null} 回傳 { fp, streak, replaced, marker }(新請求)| { fp:null, why, existing, streak, escalate, escalateRounds, embed? }(早退)| null
- * @throws {Error} cfg.generation.ttlMs(null / 未給 = 24 小時)或 heartbeatStaleMs(null / 未給 = 2 小時)給了而無效時拋出(不寫任何檔)
+ * @throws {Error} cfg.generation 節給了而非一般物件,或其 ttlMs(null / 未給 = 24 小時)、heartbeatStaleMs(null / 未給 = 2 小時)給了而無效時拋出(不寫任何檔)
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -361,7 +362,7 @@ export let earlyEmbedOf = (domain, { debt, turning = null, plan = null, streak =
 export let generationCheck = (rsi, fdRound, { debt, turning = null, plan = null, sums = [] } = {}) => {
     let { paths, domain } = rsi
     //cfg.generation 之無效值(REC-25):ttlMs / heartbeatStaleMs 決定標記何時被接手 ⇒ 給了而無效即拋(先於任何寫入);escalateRounds ⇒ 預設
-    let gc = get(rsi.cfg, 'generation', {}) || {}
+    let gc = strictObjOr(get(rsi.cfg, 'generation', null), {}, 'cfg.generation')
     let O = { ttlMs: strictNumOr(gc.ttlMs, 24 * 3600000, 'cfg.generation.ttlMs', { use: 'nonnegative' }), escalateRounds: intOr(gc.escalateRounds, 3, { use: 'count' }), heartbeatStaleMs: strictNumOr(gc.heartbeatStaleMs, HEARTBEAT_STALE_MS, 'cfg.generation.heartbeatStaleMs', { gt: 0 }) }
     if (!(debt.debt > 0)) { return null }
     let armsHint = armsHintOf(rsi)
@@ -397,14 +398,18 @@ export let generationCheck = (rsi, fdRound, { debt, turning = null, plan = null,
 //  改為 policies 鎖內(與寫入同一把鎖:<root>/policies/.lock_policies);opt:
 //    round(本輪夾名, 如 'r076')、seen(本輪計畫當下所見之標記;explore 於寫完本輪之生成請求後取)
 //    ⇒ 只刪「標記.round === round」或「與 seen 同一份(at 與 round 皆同)」者:本輪之節點於計畫時即定, 計畫之後才出現之他輪標記不可能由本輪兌現
-//    皆未給 ⇒ 無條件刪(舊行為;供人工 / 外部工具);作廢輪次:clearGenRequest(rsi, { round: 'rNNN' }) 只刪該輪之標記
+//    opt 整個未給(undefined / null)⇒ 清除任何標記(供人工 / 外部工具);作廢輪次:clearGenRequest(rsi, { round: 'rNNN' }) 只刪該輪之標記
+//    給了物件即「只清所選者」(跨套件規格〈輸入參數之檢測機制〉§11 寫入或刪除目標之選擇;原讀不到鍵 / 鍵值為 undefined ⇒ 無條件刪):
+//      非一般物件(如 'r076' 代 { round })、含 round / seen 以外之鍵(如 { Round })⇒ 拒絕, 不刪
+//      round / seen 皆未給(如 {}、{ round: undefined })⇒ 不刪、不拋({ seen: 標記 } 而當下未見任何標記者為正當用法), why 寫明
 //  回 { cleared, why, marker }
 /**
- * 清除全域生成請求標記(policies 鎖內):opt.round 給出 ⇒ 只刪該輪所寫者;opt.seen(本輪計畫當下所見之標記)⇒ 另刪與之同一份者;皆未給 ⇒ 無條件刪(供人工與外部工具);作廢輪次用 { round: "rNNN" }
+ * 清除全域生成請求標記(policies 鎖內):opt 整個未給 ⇒ 清除任何標記(供人工與外部工具);給了物件即只刪所選者 —— opt.round 給出 ⇒ 只刪該輪所寫者,opt.seen(本輪計畫當下所見之標記)⇒ 另刪與之同一份者,兩者皆未給(如 {}、{ round: undefined })⇒ 不刪;作廢輪次用 { round: "rNNN" }
  *
  * @param {Object} rsi 輸入實例
- * @param {Object} [opt={}] 輸入 { round:String, seen:Object }
+ * @param {Object} [opt=null] 輸入 { round:String, seen:Object };null / 未給 = 清除任何標記;給了而非一般物件(如以字串代 { round })、或含 round / seen 以外之鍵 ⇒ 拋錯,不刪
  * @returns {Object} 回傳 { cleared, why, marker }
+ * @throws {Error} opt 給了而非一般物件、或含未知之鍵時拋出(先於取鎖與任何刪除)
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -426,19 +431,32 @@ export let generationCheck = (rsi, fdRound, { debt, turning = null, plan = null,
  * let c1 = clearGenRequest(rsi, { round: 'r099' })
  * console.log(c1.cleared)
  * // => false
+ * let c0 = clearGenRequest(rsi, { round: undefined })
+ * console.log(c0.cleared)
+ * // => false
  * let c2 = clearGenRequest(rsi)
  * console.log(c2.cleared, c2.why)
  * // => true 已清除(r001)
  * fs.rmSync(dir, { recursive: true, force: true })
  */
-export let clearGenRequest = (rsi, opt = {}) => {
+export let clearGenRequest = (rsi, opt = null) => {
     let { paths } = rsi
-    let round = get(opt, 'round', null), seen = get(opt, 'seen', null)
+    //刪除對象之選擇 ⇒ 非一般物件、含未知之鍵即拒, 先於取鎖(可回收殘鎖)與任何刪除;只有 opt 整個未給才是「清除任何標記」
+    let all = opt === undefined || opt === null
+    let o = strictObjOr(opt, {}, 'opt')
+    if (Object.keys(o).some((k) => k !== 'round' && k !== 'seen')) {
+        throw new Error('invalid opt: unknown key (allowed: round, seen)')
+    }
+    let round = get(o, 'round', null)
+    let seen = get(o, 'seen', null)
+    if (!all && round === null && seen === null) {
+        return { cleared: false, why: '未指定刪除對象(round / seen 皆未給;要清除任何標記請不給 opt)⇒ 不刪', marker: readGenRequest(paths) }
+    }
     return withLock(() => {
         assertWriteRoot(paths.genRequest, { what: 'clearGenRequest(刪標記)' }) //寫域守門(2026-10-09;未設 ⇒ 不檢)
         let m = readGenRequest(paths)
         if (!m) { try { fs.rmSync(paths.genRequest, { force: true }) } catch (e) {} return { cleared: false, why: '無標記', marker: null } }
-        let mine = (round === null && seen === null) || (round !== null && m.round === round) || sameMarker(m, seen)
+        let mine = all || (round !== null && m.round === round) || sameMarker(m, seen)
         if (!mine) { return { cleared: false, why: `標記屬 ${m.round}(${m.at};非本輪${round ? ` ${round}` : ''}所見 / 所寫)⇒ 不刪`, marker: m } }
         try { fs.rmSync(paths.genRequest, { force: true }) } catch (e) { return { cleared: false, why: `刪除失敗:${e.message}`, marker: m } }
         return { cleared: true, why: `已清除(${m.round})`, marker: m }

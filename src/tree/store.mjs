@@ -18,7 +18,7 @@ import { withLock } from '../core/lock.mjs'
 import { readJsonl, writeJsonl, appendJsonl, writeFileAtomic } from '../core/jsonl.mjs'
 import { specHash, nowIso } from '../core/canonical.mjs'
 import { pidAlive } from '../core/proc.mjs'
-import { intOr, strictNumOr } from '../core/optNum.mjs'
+import { intOr, strictNumOr, strictObjOr } from '../core/optNum.mjs'
 
 
 //發現樹之儲存(多 session 併行安全:所有「讀 → 改 → 整檔重寫」皆在跨程序鎖內)
@@ -57,8 +57,9 @@ export const FRONTIER_BLOCKED = 'blocked'
 /**
  * 發現樹之儲存(多 session 併行安全:所有「讀 → 改 → 整檔重寫」皆在跨程序鎖內):nodes/{id}.json.gz 完整節點、index.jsonl 每節點一行摘要、frontier.jsonl 提出但未執行之候選、lore.jsonl 方向性經驗(只追加)
  *
- * @param {Object} o 輸入 { paths:Object(makePaths 之回傳,必填), domain:Object(summarize、carrierOf、indexExtra 等鉤子), claims:Object(staleMs) }
+ * @param {Object} o 輸入 { paths:Object(makePaths 之回傳,必填), domain:Object(summarize、carrierOf、indexExtra 等鉤子), claims:Object(staleMs) };claims 與 reclaimStale(opt) 之 opt:null / 未給 = 未給,給了而非一般物件 ⇒ 拋錯
  * @returns {Object} 回傳 { paths, fpNode, getNode, hasNode, putNode(node, { skipIfStatus }), updateNode(id, fn), claimNodes(items, { round, by }), setStatus(ids, status, opt), reclaimStale(opt), resumeClaims(ids, { round, by, isLive, rerun, guard }), peekResume(ids, { round, isLive, rerun }), listIndex, indexRowOf, loadNodes(pred), listFrontier, pushFrontier(items), markFrontier(hashes, status), resolveFrontier(outcomes, opt), claimFrontier(hash, by, opt), releaseFrontier(hash, by, status, opt), listLore, appendLore(row), lock(fn, name) }
+ * @throws {Error} claims 給了而非一般物件、claims.staleMs 給了而無效時拋出
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -79,7 +80,8 @@ export const FRONTIER_BLOCKED = 'blocked'
  */
 export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     //claims.staleMs 決定無 pid 之舊認領何時回收:未給 / null = 2 小時;給了而無效('' / 負 / 非有效數字)⇒ 拋錯(改用預設會以較短之期限回收使用端想保留之認領)
-    let staleMs = strictNumOr(get(claims, 'staleMs', null), 2 * 3600000, 'claims.staleMs', { use: 'nonnegative' })
+    //  claims 節本身給了而非一般物件亦拒(照讀讀不到 staleMs 而改用預設)
+    let staleMs = strictNumOr(get(strictObjOr(claims, {}, 'claims'), 'staleMs', null), 2 * 3600000, 'claims.staleMs', { use: 'nonnegative' })
     let lock = (fn, name = 'tree') => withLock(fn, { dir: paths.tree, name })
     let fpNode = (id) => path.join(paths.nodes, `${id}.json.gz`)
     let readNode = (id) => { let fp = fpNode(id); if (!fs.existsSync(fp)) { return null } return JSON.parse(zlib.gunzipSync(fs.readFileSync(fp)).toString('utf8')) }
@@ -206,9 +208,9 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     //回收遺留認領:planned / running 且認領者行程已死(或無認領紀錄)⇒ stale(可重提)
     //  2026-09-26(審查):原本「認領逾 staleMs(2 小時)」亦判死 ⇒ 評估逾 2 小時之臂(等槽 + 單臂 3,701 秒已有實例)被他 session 回收重提 ⇒ 重複評估;
     //    改為認領者存活即不回收(pid 被重用而永佔者由狀態列之認領時刻判讀);opt.staleMs 只影響 claim.pid 缺失之舊紀錄
-    //  opt.staleMs 給了而無效 ⇒ 於取鎖(可回收殘鎖)之前拋錯, 不動任何認領
+    //  opt.staleMs 給了而無效、opt 給了而非一般物件 ⇒ 於取鎖(可回收殘鎖)之前拋錯, 不動任何認領
     let reclaimStale = (opt = {}) => {
-        let ms = strictNumOr(get(opt, 'staleMs', null), staleMs, 'opt.staleMs', { use: 'nonnegative' })
+        let ms = strictNumOr(get(strictObjOr(opt, {}, 'opt'), 'staleMs', null), staleMs, 'opt.staleMs', { use: 'nonnegative' })
         return lock(() => {
             let rows = listIndex()
             let out = []

@@ -6,7 +6,7 @@
 // ② 依賴對帳:src/ 實際 import 之 npm 套件僅 lodash-es(單函數路徑;由 wsemi 之依賴帶入,package.json 只宣告 wsemi);toolg/ 只用 w-package-tools;
 //   node 內建模組一律無 node: 前綴,且與 toolg/gDistRollup.mjs 之 external / globals 清單一致
 //   (wsemi 之引用限 getTrace〔觀察回調〕、iseint〔整數設定鍵與命令列 int 之判定〕、isPathInside〔cli --out 守門、寫域守門與 job tag 之路徑內判定〕、
-//    isPidAlive〔行程存活判定〕、isenum〔數值與時限設定鍵之有效數字判定〕、isPlainObj〔--args-file 內容與 reclaimJobDirs 之 opt 判定〕、isestr、
+//    isPidAlive〔行程存活判定〕、isenum〔數值與時限設定鍵之有效數字判定〕、isPlainObj〔--args-file 內容與 opt / cfg 節之判定(core/optNum.strictObjOr)〕、isestr、
 //    fsDeleteFolderSafe〔工作夾刪除〕、genID 與 execProcessListSync 等單一實作;排程第 951 項)
 // ③ npm 打包清單(npm pack --dry-run):含 sgud/ 四份索引、test/tools/ 全部檔、聚合入口、README、LICENSE、package.json;不含 CLAUDE*.md、tmp、test/_tmp、node_modules
 // ④ 範例 g.mjs 離線可直接執行(不連網),輸出與檔末 // => 逐行相符,README 之 Example 含 g.mjs 全文

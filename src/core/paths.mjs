@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { strictObjOr, strictPathOr } from './optNum.mjs'
 
 
 //輪夾之名(單一來源;2026-10-09 —— 輪序原以字典序排, r1000 起取錯末輪 / 摘要序亂;領域端以 `^r\d{3}$` 辨識 ⇒ r1000 起靜默漏輪)
@@ -68,18 +69,20 @@ export let listRoundDirs = (fd) => (fs.existsSync(fd) ? fs.readdirSync(fd).filte
 /**
  * 狀態根目錄之落點(單一來源):root/tree、root/rounds、root/policies、root/tmp;並附 ensure()(建夾)與 fdRound(輪號)
  *
- * @param {String} root 輸入狀態根目錄
- * @param {Object} [opt={}] 輸入選項 { tmp:String(評估 job 暫存夾,未給 ⇒ <root>/tmp) }
+ * @param {String} root 輸入狀態根目錄(非空且不含 NUL 之字串)
+ * @param {Object} [opt={}] 輸入選項 { tmp:String(評估 job 暫存夾,null / 未給 ⇒ <root>/tmp;給了須為非空且不含 NUL 之字串) };null / 未給 = 未給,給了而非一般物件 ⇒ 拋錯
  * @returns {Object} 回傳 { root, tree, nodes, index, frontier, lore, slots, rounds, policies, candidates, scores, changelog, current, devRequest, genRequest, governance, govProposals, govProposalsMd, govExtensions, tmp, ensure(), fdRound(r) }(governance 夾只在治理首次寫入時才建,ensure 不建)
- * @throws {Error} 缺 root 時拋出
+ * @throws {Error} 缺 root、root 或 opt 或 opt.tmp 給了而不合時拋出
  * @example
  * let p = makePaths('./demo-root')
  * console.log(path.basename(p.index), path.basename(p.slots), p.fdRound(7).endsWith('r007'))
  * // => index.jsonl .slots true
  */
-export let makePaths = (root, { tmp = null } = {}) => {
+export let makePaths = (root, opt = {}) => {
     if (!root) { throw new Error('makePaths: 缺 root') }
-    let R = path.resolve(root)
+    //root 與 tmp 決定寫入位置:給了而無效即拒(null / 未給之 opt、opt.tmp = 預設)
+    let tmp = strictPathOr(strictObjOr(opt, {}, 'opt').tmp, null, 'opt.tmp')
+    let R = path.resolve(strictPathOr(root, null, 'root'))
     let P = {
         root: R,
         tree: path.join(R, 'tree'),
@@ -101,7 +104,7 @@ export let makePaths = (root, { tmp = null } = {}) => {
         govProposals: path.join(R, 'governance', 'proposals.json'),
         govProposalsMd: path.join(R, 'governance', 'PROPOSALS.md'),
         govExtensions: path.join(R, 'governance', 'extensions.json'),
-        tmp:tmp ? path.resolve(tmp) : path.join(R, 'tmp'), //評估 job 暫存(可另指, 如領域自訂之暫存夾)
+        tmp: tmp === null ? path.join(R, 'tmp') : path.resolve(tmp), //評估 job 暫存(可另指, 如領域自訂之暫存夾)
     }
     P.ensure = () => { for (let d of [P.tree, P.nodes, P.rounds, P.policies, P.candidates, P.tmp]) { fs.mkdirSync(d, { recursive: true }) } }
     P.fdRound = (r) => path.join(P.rounds, roundNameOf(r))

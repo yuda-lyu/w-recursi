@@ -1,10 +1,14 @@
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
+import isestr from 'wsemi/src/isestr.mjs'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 
 
 //選配數值設定之取值(規則帳本〈設定鍵之無效值處置〉):檢測之值即使用之值 ——
 //  經 wsemi iseint / isenum(數字或十進位數字字串, 含值域 opt)判為有效 ⇒ 取轉換後之數字;其餘(未給、null、''、NaN、Infinity、true、'0x10'、超出值域)⇒ 預設
 //  例外:決定刪除或回收時機之鍵用 strictNumOr —— 給了而無效即拒(未給 / null 仍取預設;跨套件規格〈輸入參數之檢測機制〉§11)
+//    含該等鍵或刪除對象之選擇鍵之 opt / cfg 節本身用 strictObjOr —— 給了而非一般物件即拒(未給 / null = 未給;同規格 §4 V4 之 K3 例外之鍵)
+//    決定寫入或刪除位置之路徑鍵用 strictPathOr —— 給了而非「非空且不含 NUL 之字串」即拒(未給 / null = 未給;同規格 §11〈寫入或刪除目標之路徑 opt〉)
 //  使用端不得以 `||`(把有效之 0 換掉)或展開預設物件(明示 undefined 會蓋掉預設)代替
 
 /**
@@ -61,6 +65,69 @@ export let strictNumOr = (v, def, name, opt = {}) => {
     return Number(v)
 }
 
+/**
+ * 含決定刪除時機之鍵或刪除對象之選擇鍵之 opt / cfg 節本身:未給(undefined / null)⇒ 預設;給了而非一般物件(原型為 Object.prototype 或 null)⇒ 拋固定訊息(不回顯給定之值)。
+ * 非一般物件讀不到其鍵, 照讀等於改用預設(會多刪或提早回收);呼叫端須於任何刪除之前呼叫
+ *
+ * @param {*} v 輸入值
+ * @param {*} def 輸入預設值(v 未給時回傳)
+ * @param {String} name 輸入拋錯訊息之名稱(如 'opt'、'cfg.generation')
+ * @returns {*} 回傳 v 或預設值
+ * @throws {Error} 給了而非一般物件時拋出
+ * @example
+ * console.log(JSON.stringify([strictObjOr(null, {}, 'opt'), strictObjOr({ a: 1 }, {}, 'opt')]))
+ * // => [{},{"a":1}]
+ *
+ * try { strictObjOr('r076', {}, 'opt') } catch (e) { console.log(e.message) }
+ * // => invalid opt: must be a readable object
+ */
+export let strictObjOr = (v, def, name) => {
+    if (v === undefined || v === null) {
+        return def
+    }
+    if (!isPlainObj(v)) {
+        throw new Error(`invalid ${name}: must be a readable object`)
+    }
+    return v
+}
+
+/**
+ * 可作路徑使用之字串:原始字串、非空、不含 NUL(wsemi isestr 判非空字串;NUL 於檔案系統呼叫一律失敗,且可能於部分寫入之後才失敗)
+ *
+ * @param {*} v 輸入值
+ * @returns {Boolean} 回傳是否可作路徑
+ * @example
+ * console.log(isPathStr('a/b'), isPathStr(''), isPathStr('a\0b'), isPathStr(5))
+ * // => true false false false
+ */
+export let isPathStr = (v) => isestr(v) && !v.includes('\0')
+
+/**
+ * 決定寫入或刪除位置之路徑鍵:未給(undefined / null)⇒ 預設;給了而非可作路徑之字串(非字串、空字串、含 NUL)⇒ 拋固定訊息(不回顯給定之值)。
+ * 改用預設會寫到 / 刪到使用端未預期之位置;呼叫端須於任何寫入與刪除之前呼叫
+ *
+ * @param {*} v 輸入值
+ * @param {*} def 輸入預設值(v 未給時回傳)
+ * @param {String} name 輸入拋錯訊息之名稱(如 'opt.tmpDir'、'cfg.runner.logDir')
+ * @returns {*} 回傳 v 或預設值
+ * @throws {Error} 給了而非可作路徑之字串時拋出
+ * @example
+ * console.log(strictPathOr(null, 'tmp', 'opt.tmpDir'), strictPathOr('d', 'tmp', 'opt.tmpDir'))
+ * // => tmp d
+ *
+ * try { strictPathOr('', 'tmp', 'opt.tmpDir') } catch (e) { console.log(e.message) }
+ * // => invalid opt.tmpDir: must be a non-empty string
+ */
+export let strictPathOr = (v, def, name) => {
+    if (v === undefined || v === null) {
+        return def
+    }
+    if (!isPathStr(v)) {
+        throw new Error(`invalid ${name}: must be a non-empty string`)
+    }
+    return v
+}
+
 //預算鍵之下限(cfg.budget 與 explore 之單次覆寫共用):臂數類為非負整數;行程數類為正整數
 const BUDGET_MIN = { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 }
 
@@ -82,4 +149,4 @@ export let budgetOf = (base, over = null) => {
     return out
 }
 
-export default { intOr, numOr, strictNumOr, budgetOf }
+export default { intOr, numOr, strictNumOr, strictObjOr, isPathStr, strictPathOr, budgetOf }

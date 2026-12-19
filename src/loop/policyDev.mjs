@@ -7,7 +7,7 @@ import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson } from '../core/jsonl.mjs'
 import { nowIso } from '../core/canonical.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
-import { intOr, strictNumOr } from '../core/optNum.mjs'
+import { intOr, strictNumOr, strictObjOr } from '../core/optNum.mjs'
 
 
 //changelog 之末次改版時刻(2026-09-29;純函式):
@@ -39,9 +39,9 @@ export let lastChangeAtOf = (text) => {
  * @param {Object} rsi 輸入實例
  * @param {String} fdRound 輸入本輪夾
  * @param {Array} sums 輸入輪次摘要
- * @param {Object} [opt={}] 輸入 { minRounds:Number(3), ttlMs:Number(86400000) }(併 cfg.policyDev);ttlMs:null / 未給 = 24 小時,給了而非非負有效數字 ⇒ 拋錯
+ * @param {Object} [opt={}] 輸入 { minRounds:Number(3), ttlMs:Number(86400000) }(併 cfg.policyDev);ttlMs:null / 未給 = 24 小時,給了而非非負有效數字 ⇒ 拋錯;opt 與 cfg.policyDev 本身:null / 未給 = 未給,給了而非一般物件 ⇒ 拋錯
  * @returns {String|null} 回傳請求檔路徑;未達觸發條件或已有請求 ⇒ null
- * @throws {Error} ttlMs 給了而無效時拋出(不寫任何檔)
+ * @throws {Error} opt 或 cfg.policyDev 給了而非一般物件、ttlMs 給了而無效時拋出(不寫任何檔)
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -69,8 +69,11 @@ export let lastChangeAtOf = (text) => {
 export let policyDevCheck = (rsi, fdRound, sums, opt = {}) => {
     let { paths, domain } = rsi
     //cfg.policyDev 併 opt;無效值(REC-25):minRounds ⇒ 預設;ttlMs 決定既有請求何時視為過期而改寫(回收)⇒ 給了而無效即拋(先於任何寫入)
-    let raw = { ...(get(rsi.cfg, 'policyDev', {}) || {}), ...(opt || {}) }
-    let ttlName = opt && Object.hasOwn(opt, 'ttlMs') ? 'opt.ttlMs' : 'cfg.policyDev.ttlMs'
+    //  cfg.policyDev 與 opt 本身(含 ttlMs)給了而非一般物件亦即拒
+    let cfgPd = strictObjOr(get(rsi.cfg, 'policyDev', null), {}, 'cfg.policyDev')
+    let o = strictObjOr(opt, {}, 'opt')
+    let raw = { ...cfgPd, ...o }
+    let ttlName = Object.hasOwn(o, 'ttlMs') ? 'opt.ttlMs' : 'cfg.policyDev.ttlMs'
     let O = { minRounds: intOr(raw.minRounds, 3, { use: 'count' }), ttlMs: strictNumOr(raw.ttlMs, 24 * 3600000, ttlName, { use: 'nonnegative' }) }
     let last2 = sums.slice(-2)
     let stalled = last2.length === 2 && every(last2, (s) => (s.ladderGe1 || 0) === 0 && (s.nExecuted || 0) > 0)

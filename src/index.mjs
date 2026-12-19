@@ -17,7 +17,7 @@ import { withLock } from './core/lock.mjs'
 import { acquireSlots, tryAcquireSlots, releaseSlots, slotsInUse, slotsStatus, reclaimDeadSlots, slotAuxOf, pidAlive } from './core/slots.mjs'
 import { HOOK_FAIL_HEAD, hookFailureOf } from './core/hookResult.mjs'
 import { assertWriteRoot, writeRootsOf } from './core/writeRoot.mjs'
-import { budgetOf, strictNumOr } from './core/optNum.mjs'
+import { budgetOf, strictNumOr, strictObjOr, strictPathOr } from './core/optNum.mjs'
 import { makeStore, STATUS, OCCUPIED, FRONTIER_BLOCKED } from './tree/store.mjs'
 import { makeView, checkPolicySource, omitMask, policyViewOfNode } from './tree/view.mjs'
 import { makeNode, rescore } from './tree/node.mjs'
@@ -80,9 +80,14 @@ let warnedUnknown = new Set()
 let warnOnce = (key, msg) => { if (!warnedUnknown.has(key)) { warnedUnknown.add(key); console.warn(msg) } }
 //決定刪除或回收時機之 cfg 鍵(跨套件規格〈輸入參數之檢測機制〉§11):給了而無效 ⇒ fatal(組裝期即拒, 先於任何輪夾之建立與任何刪除);未給 / null = 預設;值域與各使用點同
 const DELETE_TIMING_CFG = [['claims.staleMs', { use: 'nonnegative' }], ['generation.ttlMs', { use: 'nonnegative' }], ['generation.heartbeatStaleMs', { gt: 0 }], ['policyDev.ttlMs', { use: 'nonnegative' }], ['runner.reclaimDays', {}]]
+//含上列鍵之節:本身給了而非一般物件 ⇒ fatal(讀不到鍵會改用預設;該節之鍵不再逐一檢);未給 / null = 未給
+const DELETE_TIMING_SECTIONS = ['claims', 'generation', 'policyDev', 'runner']
+//決定寫入或刪除位置之 cfg 路徑鍵(同規格 §11〈寫入或刪除目標之路徑 opt〉):給了而非「非空且不含 NUL 之字串」⇒ fatal(組裝期即拒, 先於任何寫入);未給 / null = 預設
+//  root 之假值仍由 createRsi 之「缺 root」報;runner.logDir 之節本身無效者不再逐一檢
+const PATH_CFG = ['root', 'tmpDir', 'runner.logDir']
 //cfg 檢查(純函式;createRsi 據以警告 / strictDomain 拋錯):→ { unknown:[鍵], notes:[{ key, msg }] }
 /**
- * cfg 檢查(純函式;createRsi 據以警告或拋錯):未知頂層鍵、有 cfg.dream 而未設 targetLadder 之提示、evidenceKeys 型別、cfg.arms 與 cfg.governance 之形(fatal)、決定刪除或回收時機之鍵(claims.staleMs、generation.ttlMs、generation.heartbeatStaleMs、policyDev.ttlMs、runner.reclaimDays)給了而無效(fatal)
+ * cfg 檢查(純函式;createRsi 據以警告或拋錯):未知頂層鍵、有 cfg.dream 而未設 targetLadder 之提示、evidenceKeys 型別、cfg.arms 與 cfg.governance 之形(fatal)、決定刪除或回收時機之鍵(claims.staleMs、generation.ttlMs、generation.heartbeatStaleMs、policyDev.ttlMs、runner.reclaimDays)給了而無效、或其所屬之節(claims、generation、policyDev、runner)給了而非一般物件、決定寫入位置之路徑鍵(root、tmpDir、runner.logDir)給了而非非空字串(含 NUL 亦然;fatal)
  *
  * @param {Object} [cfg={}] 輸入 createRsi 之設定
  * @returns {Object} 回傳 { unknown:Array(未知鍵), notes:Array([{ key, msg, fatal? }]) }
@@ -104,9 +109,33 @@ export let checkCfg = (cfg = {}) => {
     for (let e of checkArmsCfg(cfg.arms).errors) { notes.push({ key: 'cfg.arms', msg: `createRsi: ${e}`, fatal: true }) }
     //治理之 cfg 形(2026-11-14):未知鍵 / 型別不符 ⇒ fatal
     for (let e of checkGovernanceCfg(cfg.governance).errors) { notes.push({ key: 'cfg.governance', msg: `createRsi: ${e}`, fatal: true }) }
+    let badSec = new Set()
+    for (let sec of DELETE_TIMING_SECTIONS) {
+        try {
+            strictObjOr(get(cfg, sec), {}, `cfg.${sec}`)
+        }
+        catch (e) {
+            badSec.add(sec)
+            notes.push({ key: `cfg.${sec}`, msg: `createRsi: ${e.message}`, fatal: true })
+        }
+    }
     for (let [key, rule] of DELETE_TIMING_CFG) {
+        if (badSec.has(key.split('.')[0])) {
+            continue
+        }
         try {
             strictNumOr(get(cfg, key), null, `cfg.${key}`, rule)
+        }
+        catch (e) {
+            notes.push({ key: `cfg.${key}`, msg: `createRsi: ${e.message}`, fatal: true })
+        }
+    }
+    for (let key of PATH_CFG) {
+        if (key.includes('.') && badSec.has(key.split('.')[0])) {
+            continue
+        }
+        try {
+            strictPathOr(get(cfg, key), null, `cfg.${key}`)
         }
         catch (e) {
             notes.push({ key: `cfg.${key}`, msg: `createRsi: ${e.message}`, fatal: true })
@@ -287,13 +316,13 @@ export let createRsi = (cfg = {}) => {
     rsi.loadPolicy = async () => { let p = await loadPolicyFile(paths.current, domain.forbidden || []); if (p.error) { throw new Error(`current.mjs ${p.error}`) } return p }
     rsi.runnerOpt = () => {
         let ev = domain.evaluator || {}
-        let rc = get(cfg, 'runner', {}) || {}
+        let rc = strictObjOr(get(cfg, 'runner', null), {}, 'cfg.runner') //含 reclaimDays / keepDir(刪除)⇒ 組裝後改成非一般物件亦拒
         return {
             mode: ev.mode || (ev.module ? 'spawn' : 'inProcess'), evaluatorModule: ev.module || null, evaluate: ev.evaluate || null, createContext: ev.createContext || null,
             ctxOpt: ev.ctxOpt || {}, protocol: ev.protocol || {}, meta: ev.meta || null, costOf: ev.costOf || null, tmpDir: paths.tmp, cwd: ev.cwd || process.cwd(), env: ev.env || null,
             slots: { dir: paths.slots, max: budget.maxGlobalWorkers, timeoutMs: get(cfg, 'slots.timeoutMs', 3600000), staleMs: get(cfg, 'slots.staleMs', 6 * 3600000) },
             //工作夾之清理(2026-09-29;cfg.runner, 未設 = 舊行為:保留)
-            keepDir: rc.keepDir !== false, logDir: rc.logDir || null, ...(rc.reclaimDays !== undefined ? { reclaimDays: rc.reclaimDays } : {}),
+            keepDir: rc.keepDir !== false, logDir: strictPathOr(rc.logDir, null, 'cfg.runner.logDir'), ...(rc.reclaimDays !== undefined ? { reclaimDays: rc.reclaimDays } : {}),
         }
     }
     rsi.idOf = (spec) => nodeIdOf(spec, isFunction(domain.envHash) ? domain.envHash(spec) : '')
@@ -333,8 +362,8 @@ export let createRsi = (cfg = {}) => {
     rsi.invalidate = (ids, why) => store.setStatus(ids, STATUS.INVALID, { notes: { invalid: { why, at: nowIso() } } })
     rsi.aliasMap = () => view.aliasOf(store.loadNodes())
     rsi.summaries = () => loadSummaries(paths)
-    //全域生成請求之清除(作廢輪次等外部工具用;policies 鎖內, opt.round 給出時只刪該輪之標記;2026-09-29)
-    rsi.clearGenRequest = (opt = {}) => clearGenRequest(rsi, opt)
+    //全域生成請求之清除(作廢輪次等外部工具用;policies 鎖內;opt 整個未給 = 清除任何標記, 給物件 = 只刪 round / seen 所選者;2026-09-29)
+    rsi.clearGenRequest = (opt = null) => clearGenRequest(rsi, opt)
     return rsi
 }
 
