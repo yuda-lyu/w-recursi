@@ -1,7 +1,10 @@
+import path from 'path'
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
+import isPathInside from 'wsemi/src/isPathInside.mjs'
+import isFileName from 'wsemi/src/isFileName.mjs'
 
 
 //選配數值設定之取值(規則帳本〈設定鍵之無效值處置〉):檢測之值即使用之值 ——
@@ -9,6 +12,7 @@ import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 //  例外:決定刪除或回收時機之鍵用 strictNumOr —— 給了而無效即拒(未給 / null 仍取預設;跨套件規格〈輸入參數之檢測機制〉§11)
 //    含該等鍵或刪除對象之選擇鍵之 opt / cfg 節本身用 strictObjOr —— 給了而非一般物件即拒(未給 / null = 未給;同規格 §4 V4 之 K3 例外之鍵)
 //    決定寫入或刪除位置之路徑鍵用 strictPathOr —— 給了而非「非空且不含 NUL 之字串」即拒(未給 / null = 未給;同規格 §11〈寫入或刪除目標之路徑 opt〉)
+//    組成寫入或刪除路徑之名稱(鎖名、節點 id)用 strictChildPath —— 須為單一檔名片段且落在上層資料夾之內
 //  使用端不得以 `||`(把有效之 0 換掉)或展開預設物件(明示 undefined 會蓋掉預設)代替
 
 /**
@@ -128,6 +132,32 @@ export let strictPathOr = (v, def, name) => {
     return v
 }
 
+/**
+ * 由呼叫端給之名稱組成 dir 下之檔案或資料夾路徑:名稱須為單一檔名片段 —— wsemi isFileName 之基本規則(非空、不含 / \ NUL 與孤立代理碼元、非 "..";
+ * 絕對路徑必含分隔字元故同拒;各平台同一判定, Windows 另拒之字元由檔案系統呼叫自拋), 惟 "." 仍可(前後加字後即為字面名, 如鎖夾 .lock_.);
+ * 組出之路徑(依字面解析)另須在 dir 之內(雙重檢查)。不合即拋固定訊息(不回顯給定之值)。呼叫端須於任何建立與刪除之前呼叫
+ *
+ * @param {String} dir 輸入上層資料夾
+ * @param {String} seg 輸入呼叫端給之名稱
+ * @param {String} file 輸入含該名稱之實際檔名或資料夾名(如加前綴、後綴)
+ * @param {String} name 輸入拋錯訊息之名稱(如 'opt.name'、'node.id')
+ * @returns {String} 回傳 path.join(dir, file)
+ * @throws {Error} 名稱非單一檔名片段,或組出之路徑不在 dir 之內時拋出
+ * @example
+ * console.log(strictChildPath('d', 'x', '.lock_x', 'opt.name').replaceAll('\\', '/'))
+ * // => d/.lock_x
+ *
+ * try { strictChildPath('d', '../x', '.lock_../x', 'opt.name') } catch (e) { console.log(e.message) }
+ * // => invalid opt.name: must be a valid file name without path separators or ".."
+ */
+export let strictChildPath = (dir, seg, file, name) => {
+    let fp = path.join(dir, file)
+    if (!(seg === '.' || isFileName(seg, { platform: 'linux' })) || !isPathInside(dir, fp, { path })) {
+        throw new Error(`invalid ${name}: must be a valid file name without path separators or ".."`)
+    }
+    return fp
+}
+
 //預算鍵之下限(cfg.budget 與 explore 之單次覆寫共用):臂數類為非負整數;行程數類為正整數
 const BUDGET_MIN = { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 }
 
@@ -149,4 +179,4 @@ export let budgetOf = (base, over = null) => {
     return out
 }
 
-export default { intOr, numOr, strictNumOr, strictObjOr, isPathStr, strictPathOr, budgetOf }
+export default { intOr, numOr, strictNumOr, strictObjOr, isPathStr, strictPathOr, strictChildPath, budgetOf }

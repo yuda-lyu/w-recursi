@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import { pidAlive, ownerOfLine, readOwner, newToken, ownerLine, ownedBy, waitNote } from './proc.mjs'
-import { numOr, strictNumOr, strictObjOr, strictPathOr } from './optNum.mjs'
+import { numOr, strictNumOr, strictObjOr, strictPathOr, strictChildPath } from './optNum.mjs'
 
 
 //跨程序寫入鎖(mkdir 原子性;同機多 session / 多程序皆可用)
@@ -292,7 +292,7 @@ let releaseLock = (fd, token, name) => {
  * 持有者檔 <鎖夾>/owner 為持有之憑證:只以 wx 建立,回收與釋放皆先改名取得之再核對(回收 = 核對原文未變後於同一鎖夾接手;釋放 = token 相符才刪夾),判定與動作之間他方已重取之鎖不會被誤刪或誤接手
  *
  * @param {Function} fn 輸入臨界區函數(同步)
- * @param {Object} opt 輸入選項 { dir:String(鎖夾,必填;非空且不含 NUL 之字串), name:String(預設 tree;null / 未給 = 預設,給了須為非空且不含 NUL 之字串),timeoutMs:Number(預設 120000;非非負有效數字 ⇒ 預設), staleMs:Number(預設 300000;null / 未給 = 預設,給了而非大於 0 之有效數字 ⇒ 拋錯), waitLogMs:Number(預設 10000;非大於 0 之有效數字 ⇒ 預設) };null / 未給 = 未給,給了而非一般物件 ⇒ 拋錯
+ * @param {Object} opt 輸入選項 { dir:String(鎖夾,必填;非空且不含 NUL 之字串), name:String(預設 tree;null / 未給 = 預設,給了須為非空且不含 NUL、不含 / \、非 ".." 之單一檔名片段;鎖夾 = <dir>/.lock_<name>),timeoutMs:Number(預設 120000;非非負有效數字 ⇒ 預設), staleMs:Number(預設 300000;null / 未給 = 預設,給了而非大於 0 之有效數字 ⇒ 拋錯), waitLogMs:Number(預設 10000;非大於 0 之有效數字 ⇒ 預設) };null / 未給 = 未給,給了而非一般物件 ⇒ 拋錯
  * @returns {*} 回傳 fn 之回傳值
  * @throws {Error} opt 給了而非一般物件、缺 dir、dir / name 給了而無效、staleMs 給了而無效、逾時取不到鎖時拋出
  * @example
@@ -313,13 +313,14 @@ export let withLock = (fn, opt = {}) => {
     //dir 與 name 決定鎖夾之建立與刪除位置:給了而無效即拒, 先於建夾(name 之 null / 未給 = 預設)
     dir = strictPathOr(dir, null, 'opt.dir')
     name = strictPathOr(name, 'tree', 'opt.name')
+    //name 須為單一檔名片段:含 / \ 或 ".." 者之鎖夾會落在 dir 之外, 回收與釋放即刪掉他處之夾;先於建夾
+    let fd = strictChildPath(dir, name, `.lock_${name}`, 'opt.name')
     //無效之時限退回預設:timeoutMs null / 負值原立即逾時;waitLogMs 0 / null 原逐次洗版
     //staleMs 決定何時回收鎖(刪除時機)⇒ 給了而無效即拒(先於建夾與回收);0 / 負值原會把存活持有者判死而奪鎖;null = 預設
     timeoutMs = numOr(timeoutMs, 120000, { use: 'nonnegative' })
     staleMs = strictNumOr(staleMs, 300000, 'opt.staleMs', { gt: 0 })
     waitLogMs = numOr(waitLogMs, 10000, { gt: 0 })
     fs.mkdirSync(dir, { recursive: true })
-    let fd = path.join(dir, `.lock_${name}`)
     let token = newToken()
     let t0 = Date.now(), lastNote = t0
     for (;;) {

@@ -1,6 +1,7 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import zlib from 'zlib'
 import { spawn, spawnSync } from 'child_process'
 import { pathToFileURL } from 'url'
 import _ from 'lodash-es'
@@ -54,6 +55,8 @@ import { makeTmp, FD_TEST } from './tools/tmpdir.mjs'
 //  CI32 createRsi / checkCfg / runnerOpt 之路徑鍵(root、tmpDir、runner.logDir)
 //  CI33 makePaths 之 root / opt / opt.tmp
 //  CI34 withLock 之 dir / name
+//  CI35 withLock 之 name 含路徑字元 ⇒ 拒絕(鎖夾不得落在 dir 之外)
+//  CI36 store 之節點 id 含路徑字元 ⇒ 寫入類拒絕(節點檔不得落在節點夾之外)
 //  CI20 reclaimStale 之 opt 非一般物件 ⇒ 拒絕且認領不動
 //  CI21 makeStore 之 claims 節非一般物件 ⇒ 拒絕
 //  CI22 markerStale 之 opt 非一般物件 ⇒ 拒絕(有無標記皆拒)
@@ -321,7 +324,7 @@ describe('設定鍵之無效值處置', function () {
         let min = mk('ci12e', { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 })
         assert.deepStrictEqual(_.pick(min.budget, ['arms', 'novelty', 'global', 'rounds', 'workers', 'maxGlobalWorkers']), { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 })
         //optNum 之預設匯出 = 具名匯出(本套件之模組慣例)
-        assert.deepStrictEqual(Object.keys(optNum).sort(), ['budgetOf', 'intOr', 'isPathStr', 'numOr', 'strictNumOr', 'strictObjOr', 'strictPathOr'])
+        assert.deepStrictEqual(Object.keys(optNum).sort(), ['budgetOf', 'intOr', 'isPathStr', 'numOr', 'strictChildPath', 'strictNumOr', 'strictObjOr', 'strictPathOr'])
         //budgetOf 之下限本身可用於覆寫(0 覆寫非 0 之預設)
         assert.deepStrictEqual(optNum.budgetOf({ arms: 1, novelty: 1, global: 1, rounds: 1 }, { arms: 0, novelty: 0, global: 0, rounds: 0 }), { arms: 0, novelty: 0, global: 0, rounds: 0 })
         //explore 之覆寫:無效 ⇒ 實例預算(計畫與未覆寫者同)
@@ -901,6 +904,137 @@ describe('設定鍵之無效值處置', function () {
             assert.deepStrictEqual(seen, ['.lock_tree'], `name=${v}`)
         }
         assert.strictEqual(withLock(fn, { dir: dirs('ci34_ok'), name: 'x' }), 1)
+    })
+
+    //夾之全部內容(相對路徑;夾帶尾 /)—— 用以比對「什麼都沒建、什麼都沒刪」
+    let snapOf = (fd) => {
+        let out = []
+        let walk = (d) => {
+            for (let e of fs.readdirSync(d, { withFileTypes: true })) {
+                let p = path.join(d, e.name)
+                out.push(path.relative(fd, p).split(path.sep).join('/') + (e.isDirectory() ? '/' : ''))
+                if (e.isDirectory()) {
+                    walk(p)
+                }
+            }
+        }
+        walk(fd)
+        return out.sort()
+    }
+    let ageDir = (d) => {
+        let at = new Date(Date.now() - 3600000)
+        fs.utimesSync(d, at, at)
+    }
+
+    it('CI35 withLock 之 name 含路徑分隔字元、為 ".."、絕對路徑或含孤立代理碼元 ⇒ 拒絕, dir 內外皆不建、不刪、臨界區不執行;合法名之鎖夾位置不變', () => {
+        let MSG = 'invalid opt.name: must be a valid file name without path separators or ".."'
+        let lone = `t${String.fromCharCode(0xD800)}` //孤立代理碼元:寫成檔名會被改寫, 不同名稱撞成同一個
+        let root = dirs('ci35')
+        let base = path.join(root, 'a', 'b')
+        let dir = path.join(base, 'dir')
+        //dir 與其外側(同在本案之暫存根下;最深之逸出只到 dir 之上層)皆逾空夾寬限, 改前碼會占下並於釋放時整夾刪除
+        let outside = path.join(base, 'outside')
+        fs.mkdirSync(path.join(outside, 'sub'), { recursive: true })
+        fs.writeFileSync(path.join(outside, 'sub', 'data.txt'), 'd')
+        fs.mkdirSync(dir, { recursive: true })
+        fs.writeFileSync(path.join(dir, 'keep.txt'), 'k')
+        for (let d of [outside, dir, base]) {
+            ageDir(d)
+        }
+        let before = snapOf(root)
+        let ran = 0
+        let fn = () => ++ran
+        let bads = ['x/../../outside', 'x\\..\\..\\outside', '/..', '\\..', '/../..', 'x/../../fresh', 'a/b', 'a\\b', 'x/', '..', outside, '/abs', '\\\\host\\share', lone]
+        for (let v of bads) {
+            let err = null
+            try {
+                withLock(fn, { dir, name: v, timeoutMs: 200 })
+            }
+            catch (e) {
+                err = e
+            }
+            assert.deepStrictEqual(snapOf(root), before, `name=${v}:不建、不刪`)
+            assert.strictEqual(err && err.message, MSG, `name=${v}`)
+        }
+        //先於建 dir:dir 不存在時亦不建
+        for (let [i, v] of ['..', 'a/b'].entries()) {
+            let fresh = dirs(`ci35_fresh_${i}`)
+            assert.throws(() => withLock(fn, { dir: fresh, name: v }), { message: MSG }, `name=${v}`)
+            assert.strictEqual(fs.existsSync(fresh), false, `name=${v}:不建 dir`)
+        }
+        //經 store.lock(fn, name) 之入口亦同
+        let store = makeStore({ paths: makePaths(dirs('ci35_store')) })
+        assert.throws(() => store.lock(fn, '../x'), { message: MSG })
+        assert.strictEqual(ran, 0, '臨界區未執行')
+        //合法名:鎖夾仍為 <dir>/.lock_<name>, 釋放後移除(含點開頭、含連續點、單一點、尾空白、非 ASCII、套件自用之名)
+        for (let v of ['tree', 'frontier', 'tag_..', 'tag_run_1_2', 'a.b', 'a..b', '..a', 'a..', '.', ' ..', '.. ', '鎖']) {
+            let ok = dirs(`ci35_ok_${Buffer.from(v).toString('hex')}`)
+            let seen = null
+            withLock(() => {
+                seen = fs.readdirSync(ok)
+            }, { dir: ok, name: v })
+            assert.deepStrictEqual(seen, [`.lock_${v}`], `name=${v}`)
+            assert.deepStrictEqual(fs.readdirSync(ok), [], `name=${v}:釋放後移除`)
+        }
+        //名稱規則不分平台:只在 Windows 不合法之字元不由名稱檢查拒絕, 仍交作業系統處置(他平台為合法名)
+        for (let v of ['a:b', 'a*b', 'a<b']) {
+            let ok = dirs(`ci35_os_${Buffer.from(v).toString('hex')}`)
+            let err = null
+            try {
+                withLock(() => {}, { dir: ok, name: v, timeoutMs: 200 })
+            }
+            catch (e) {
+                err = e
+            }
+            assert.ok(err === null || err.message !== MSG, `name=${v}`)
+        }
+        //取不到 process.getBuiltinModule 之執行環境(較舊之 Node):合法名照常取得、逸出名照拒(比照 REC-22 之注入 path)
+        let builtin = process.getBuiltinModule
+        let old = dirs('ci35_old')
+        let oldRan = 0
+        try {
+            process.getBuiltinModule = undefined
+            withLock(() => ++oldRan, { dir: old, name: 'tree' })
+            assert.throws(() => withLock(fn, { dir: old, name: '..' }), { message: MSG })
+        }
+        finally {
+            process.getBuiltinModule = builtin
+        }
+        assert.strictEqual(oldRan, 1, '臨界區執行一次')
+    })
+
+    it('CI36 store 之節點 id 含路徑分隔字元、為 ".." 或空 ⇒ 寫入類(putNode / claimNodes / updateNode)於任何建立前拒絕;合法 id 照舊;節點檔內之 id 不合者不寫出節點夾外', () => {
+        let msgOf = (label) => `invalid ${label}: must be a valid file name without path separators or ".."`
+        let root = dirs('ci36')
+        let paths = makePaths(path.join(root, 'a', 'b', 'state'))
+        let store = makeStore({ paths, domain: toy.makeDomain() })
+        fs.mkdirSync(root, { recursive: true })
+        let bads = ['../../../esc', '..\\..\\..\\esc', 'a/b', 'a\\b', 'x/', '..', path.join(root, 'abs'), 'a\0b', `n${String.fromCharCode(0xD800)}`]
+        for (let v of bads) {
+            assert.throws(() => store.putNode({ id: v, spec: P(1, 1), status: STATUS.EXECUTED }), { message: msgOf('node.id') }, `putNode ${v}`)
+            assert.throws(() => store.claimNodes([{ id: 'ok0', spec: P(0, 0) }, { id: v, spec: P(1, 1) }], { round: 1 }), { message: msgOf('items[1].id') }, `claimNodes ${v}`)
+            assert.throws(() => store.updateNode(v, () => {}), { message: msgOf('id') }, `updateNode ${v}`)
+            assert.deepStrictEqual(fs.readdirSync(root), [], `${v}:不建任何夾與檔`)
+        }
+        assert.throws(() => store.claimNodes([{ id: '', spec: P(1, 1) }], { round: 1 }), { message: msgOf('items[0].id') })
+        assert.throws(() => store.putNode({ id: '', spec: P(1, 1) }), { message: 'putNode: 缺 id' })
+        assert.deepStrictEqual(fs.readdirSync(root), [], '空字串:不建任何夾與檔')
+        //合法 id(含數字、點開頭、連續點)照舊
+        for (let v of ['n1', 7, 'a..b', '..a', '.']) {
+            store.putNode({ id: v, spec: P(2, 2), status: STATUS.EXECUTED })
+            assert.strictEqual(fs.existsSync(path.join(paths.nodes, `${v}.json.gz`)), true, `id=${v}`)
+            assert.strictEqual(store.updateNode(v, (n) => {
+                n.notes = { seen: 1 }
+            }).notes.seen, 1, `id=${v}:updateNode`)
+        }
+        assert.strictEqual(store.updateNode('none', () => {}), null, '不存在之合法 id ⇒ null')
+        assert.strictEqual(store.claimNodes([{ id: 'c1', spec: P(3, 3) }], { round: 1 }).claimed.length, 1)
+        //節點檔內容之 id 不合(狀態檔損毀):改狀態時不寫到節點夾外
+        let bad = { ...store.getNode('c1'), id: '../../../esc' }
+        fs.writeFileSync(path.join(paths.nodes, 'c1.json.gz'), zlib.gzipSync(Buffer.from(JSON.stringify(bad), 'utf8')))
+        let before = snapOf(root)
+        assert.throws(() => store.setStatus('c1', STATUS.STALE), { message: msgOf('node.id') })
+        assert.deepStrictEqual(snapOf(root).filter((f) => !f.includes('.lock_')), before, '不寫任何節點檔')
     })
 
     it('CI15 accept 之 margin / floor 無效 ⇒ 預設;simulate / evaluatePolicy 之模擬鍵無效 ⇒ 預設', () => {

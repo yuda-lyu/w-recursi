@@ -18,7 +18,7 @@ import { withLock } from '../core/lock.mjs'
 import { readJsonl, writeJsonl, appendJsonl, writeFileAtomic } from '../core/jsonl.mjs'
 import { specHash, nowIso } from '../core/canonical.mjs'
 import { pidAlive } from '../core/proc.mjs'
-import { intOr, strictNumOr, strictObjOr } from '../core/optNum.mjs'
+import { intOr, strictNumOr, strictObjOr, strictChildPath } from '../core/optNum.mjs'
 
 
 //發現樹之儲存(多 session 併行安全:所有「讀 → 改 → 整檔重寫」皆在跨程序鎖內)
@@ -59,7 +59,7 @@ export const FRONTIER_BLOCKED = 'blocked'
  *
  * @param {Object} o 輸入 { paths:Object(makePaths 之回傳,必填), domain:Object(summarize、carrierOf、indexExtra 等鉤子), claims:Object(staleMs) };claims 與 reclaimStale(opt) 之 opt:null / 未給 = 未給,給了而非一般物件 ⇒ 拋錯
  * @returns {Object} 回傳 { paths, fpNode, getNode, hasNode, putNode(node, { skipIfStatus }), updateNode(id, fn), claimNodes(items, { round, by }), setStatus(ids, status, opt), reclaimStale(opt), resumeClaims(ids, { round, by, isLive, rerun, guard }), peekResume(ids, { round, isLive, rerun }), listIndex, indexRowOf, loadNodes(pred), listFrontier, pushFrontier(items), markFrontier(hashes, status), resolveFrontier(outcomes, opt), claimFrontier(hash, by, opt), releaseFrontier(hash, by, status, opt), listLore, appendLore(row), lock(fn, name) }
- * @throws {Error} claims 給了而非一般物件、claims.staleMs 給了而無效時拋出
+ * @throws {Error} claims 給了而非一般物件、claims.staleMs 給了而無效時拋出;寫入節點檔時(putNode / claimNodes / updateNode 等)id 非單一檔名片段(含 / \、為 ".."、空、含 NUL 或孤立代理碼元)⇒ 拋出,不寫出 nodes 夾外
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -85,7 +85,9 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     let lock = (fn, name = 'tree') => withLock(fn, { dir: paths.tree, name })
     let fpNode = (id) => path.join(paths.nodes, `${id}.json.gz`)
     let readNode = (id) => { let fp = fpNode(id); if (!fs.existsSync(fp)) { return null } return JSON.parse(zlib.gunzipSync(fs.readFileSync(fp)).toString('utf8')) }
-    let writeNodeFile = (node) => writeFileAtomic(fpNode(node.id), zlib.gzipSync(Buffer.from(JSON.stringify(node), 'utf8'))) //原子寫(2026-09-24:鎖外之 getNode 不再讀到截斷檔)
+    //寫入目標之節點 id 須為單一檔名片段(節點檔落在 nodes 夾之內);讀取類(getNode / hasNode / fpNode)不檢
+    let fpWrite = (id, name) => strictChildPath(paths.nodes, String(id), `${id}.json.gz`, name)
+    let writeNodeFile = (node) => writeFileAtomic(fpWrite(node.id, 'node.id'), zlib.gzipSync(Buffer.from(JSON.stringify(node), 'utf8'))) //原子寫(2026-09-24:鎖外之 getNode 不再讀到截斷檔)
     let summarize = domain.summarize || ((spec) => JSON.stringify(spec).slice(0, 80))
     let carrierOf = domain.carrierOf || (() => null)
 
@@ -126,8 +128,10 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     //  opt.skipIfStatus(2026-09-29;Set 或陣列, 預設無 = 舊行為):鎖內查同 id 之 index 列與節點檔, 其狀態 ∈ 此集合 ⇒ 不寫、回 null
     //    (explore 之閘門拒絕存根以 OCCUPIED 呼叫:存根不得覆寫已執行 / 認領中 / 已拒之節點)
     let putNode = (node, opt = {}) => {
-        paths.ensure()
+        //id 之檢查先於任何建夾與寫入
         if (!node.id) { throw new Error('putNode: 缺 id') }
+        fpWrite(node.id, 'node.id')
+        paths.ensure()
         let skip = opt && opt.skipIfStatus ? new Set(opt.skipIfStatus) : null
         return lock(() => {
             let cur = readNode(node.id)
@@ -143,6 +147,7 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     //  fn(最新節點):就地修改或回傳新物件;回傳 false ⇒ 放棄寫入(條件不符之 CAS);節點不存在 ⇒ 回 null 且不呼叫 fn
     //  fn 在樹鎖內同步執行 ⇒ 只做欄位修改, 重計算請於呼叫前完成;回傳寫入後之節點(放棄 / 不存在 ⇒ null)
     let updateNode = (id, fn) => {
+        fpWrite(id, 'id')
         paths.ensure()
         return lock(() => {
             let cur = readNode(id)
@@ -159,12 +164,15 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     //認領(多 agent 併行之核心):同一鎖內「檢查是否已被占用 → 寫入 planned 存根」;回 { claimed, skipped }
     //  items: [{ id, spec, parentId, origin, evidence, notes, specHash }]
     let claimNodes = (items, { round = 0, by = `pid${process.pid}` } = {}) => {
+        //全部 id 先檢查(任一不合 ⇒ 整批不寫), 先於任何建夾與寫入
+        let list = [...items]
+        list.forEach((it, i) => { fpWrite(it.id, `items[${i}].id`) })
         paths.ensure()
         return lock(() => {
             let rows = listIndex()
             let byId = keyBy(rows, 'id')
             let claimed = [], skipped = []
-            for (let it of items) {
+            for (let it of list) {
                 let r = byId[it.id]
                 if (r && OCCUPIED.has(r.status)) { skipped.push({ ...it, why: `已${r.status}${r.claim ? `(${r.claim.by})` : ''}` }); continue }
                 let old = r ? readNode(it.id) : null

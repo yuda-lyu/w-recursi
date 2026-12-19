@@ -1,4 +1,4 @@
-# 現況(w-recursi)— 2026-12-19
+# 現況(w-recursi)— 2026-12-20
 
 > 只記現況,不寫過程(過程在 `../exp/`)。接續工作先讀本檔;完成一項功能或結束一輪工作即更新。
 > **路徑基準**:原始碼在 `src/`,下文檔案路徑除已標 `src/`、`test/`、`toolg/` 者外皆相對 `src/`。
@@ -16,8 +16,9 @@
 - `dist/`、`docs/` 為產製物(`dist/` 在版控內);2026-11-14 #144 輪本機以 `toolg/gDistRollup.mjs` 重建 `dist/`(含上列改動,PR04 綠;發布時由發布流程再重產);`docs/` 未重產。
 - 2026-12-19(晚於 1.0.59):設定鍵之無效值處置(REC-25;新檔 `src/core/optNum.mjs`,`reclaimJobDirs` 之 `days` 刪夾缺陷、`tag` 路徑從嚴)、續跑之後續(續跑輪報告臂數、結案輪之未處理加派、`rsi.lastRound()`、`ADD_CODE_TEXT`)、`runJobs` 之 `opt.onTrace`、`toolg/gDistRollup.mjs` 之 external 由 `src/` 推導、`unit-atomic` 壓力案改事件同步;本機以 `toolg/gDistRollup.mjs` 重建 `dist/`(發布時由發布流程再重產),`docs/` 未重產。
 - 2026-12-19(晚於 1.0.61,第 1373 項):決定刪除或回收時機之鍵(`reclaimJobDirs` 之 `days`、`runJobs` 之 `reclaimDays`、`withLock` / `claims` / `reclaimStale` 之 `staleMs`、`generation.ttlMs` / `heartbeatStaleMs`、`markerStale` 之 `heartbeatStaleMs`、策略開發之 `ttlMs`)由「無效取預設」改為給了而無效即拒(`null` / 未給仍預設;`createRsi` 組裝期即拒;REC-25;`core/optNum.mjs` 之 `strictNumOr`;README〈Breaking changes〉);`dist/` 未重建(發布時由發布流程重產)。下游盤查:唯一下游之 `createRsi` 呼叫不傳上列任一鍵。
-- 2026-12-19(晚於 1.0.62,第 1389 項;1.0.62 已發布,本項未提交、未發布):含時機鍵或刪除對象選擇鍵之 opt / cfg 節本身「給了非一般物件」由「視為未給」改為拒(`core/optNum.mjs` 之 `strictObjOr`;站點全集見 REC-25;README〈Breaking changes〉);`dist/` 未重建。下游盤查:唯一下游不呼叫受影響之入口、`createRsi` 不傳 `claims` / `generation` / `policyDev` / `runner` 節。
-- 2026-12-19(第 1389 項續;未提交、未發布):寫入 / 刪除位置之路徑鍵給了而無效即拒(`strictPathOr`;`runJobs`、`reclaimJobDirs`、`createRsi` / `checkCfg`、`makePaths`、`withLock`);`clearGenRequest` 只有 `opt` 整個未給才清除任何標記,給物件只清 `round` / `seen` 所選者、未知鍵拒(REC-25);`dist/` 未重建。下游盤查:唯一下游不呼叫 `clearGenRequest`、`runJobs`、`reclaimJobDirs`、`withLock`,其 `createRsi` 只傳字串之 `root`、不傳 `tmpDir` / `runner`,`makePaths` 只給 `root`。
+- 2026-12-19(晚於 1.0.62,第 1389 項;1.0.63 起):含時機鍵或刪除對象選擇鍵之 opt / cfg 節本身「給了非一般物件」由「視為未給」改為拒(`core/optNum.mjs` 之 `strictObjOr`;站點全集見 REC-25;README〈Breaking changes〉);`dist/` 未重建。下游盤查:唯一下游不呼叫受影響之入口、`createRsi` 不傳 `claims` / `generation` / `policyDev` / `runner` 節。
+- 2026-12-19(第 1389 項續;1.0.63 起):寫入 / 刪除位置之路徑鍵給了而無效即拒(`strictPathOr`;`runJobs`、`reclaimJobDirs`、`createRsi` / `checkCfg`、`makePaths`、`withLock`);`clearGenRequest` 只有 `opt` 整個未給才清除任何標記,給物件只清 `round` / `seen` 所選者、未知鍵拒(REC-25);`dist/` 未重建。下游盤查:唯一下游不呼叫 `clearGenRequest`、`runJobs`、`reclaimJobDirs`、`withLock`,其 `createRsi` 只傳字串之 `root`、不傳 `tmpDir` / `runner`,`makePaths` 只給 `root`。
+- 2026-12-20(晚於 1.0.63):由呼叫端給、組成將被建立或刪除路徑之名稱 / 片段須為單一檔名片段(`withLock` 之 `opt.name`、節點 id 之寫入站點;原 `name` 含 `..` 時鎖夾落在 `dir` 之外,過期回收刪掉他處之夾);`putNode` 缺 id 改為先拋再建夾(REC-25;`core/optNum.mjs` 之 `strictChildPath`;README〈Breaking changes〉);`dist/` 未重建。下游盤查:唯一下游不呼叫 `withLock`、`store` 之寫入方法。
 
 ## 佈局
 
@@ -31,6 +32,7 @@
 
 | 日期 | 項 | 結果 |
 |---|---|---|
+| 2026-12-20 | 組寫入 / 刪除路徑之名稱須為單一檔名片段(鎖名、節點 id;REC-25;晚於 1.0.63)後全套(`npm test`,經測試鎖)連跑兩次 | 483 通過／0 失敗／0 待決(每次);`unit-cfgInvalid` CI35、CI36 對修前之 `src` 2 紅、修後全綠;變異檢查(改動行全範圍 65)首跑殺 60、存活 5(4 列補案後重跑全殺,1 列等價附可重跑之證據) |
 | 2026-12-19 | 設定鍵之無效值處置與續跑後續(REC-25、18、19、24;晚於 1.0.59,未提交、未發布)後全套(`npm test`,經測試鎖)連跑三次 | 459 通過／0 失敗／0 待決(每次);`unit-cfgInvalid` 22 案對修改前之 `src` 22 紅、修改後全綠;變異檢查(改動行抽樣 150／882)之存活與逾時逐列處置完畢(補案後重跑被殺,或列等價理由);外審一輪(5 條:屬實 3、部分屬實 2) |
 | 2026-12-12 | 輪內續跑與加派之修正輪(修正項 F1 ~ F17、主控裁示 Q1 ~ Q4 皆甲;邏輯集中於新檔 `src/loop/resume.mjs`;未提交、未發布)後全套(`npm test` 同形之 `--no-parallel` 指令,經測試鎖)三次 | 404／404 兩次(外審前)、第 3 次 422 通過／0 失敗／0 待決(53 檔;外審與變異之補案後)。`unit-resumeFix` 原 20 案對修前之複本 19 紅 1 綠(RF18 為接受之行為之推論案)。外審 1 名完成、13 條(屬實 9、部分屬實 4、誤報 0)⇒ 改程式 2 處、補 RF20 ~ RF27,以自訂變異驗證(新測試集殺 8/8、舊測試集殺 2/8)。主控之變異工具:改動行之候選 2247 抽 42,殺 24、存活 17、逾時 1 ⇒ 補 RF28 ~ RF37、判等價 3(附可重跑之探針),重跑 15 個殺 15/15;最終殺 39、等價 3、存活 0 |
 | 2026-12-07 | 數值與時限輸入之檢測、`pidAlive` 改 wsemi `isPidAlive`、REC-18 兩處同步(排程第 951 項⑤;未提交、未發布)後全套(`npm test` 同形指令,經測試鎖) | 373 通過／0 失敗／0 待決(51 檔):原 333 + 新增 `unit-numInput` 40 案。新檔對修改前之 `src`(鏡像副本)跑 16 通過／24 失敗(修前紅),對修改後 40/40;合法值對照案於修前亦綠(行為保持)。變異檢測(改動行)首跑 killed 45/48,補案後再跑 47/48(餘 1 筆為等價:`minIntervalMs` 後備值 0 與 -1 於可觀察行為無差),外審後新增之 `isoOf` 行 killed 28/28(補案後);外審一輪(DeepSeek V4.1 Flash,Go 額度)11 條中屬實 10 條、不屬實 1 條;屬實者已修 6 條,餘 4 條不修(1 條為等價改寫之行為保持測試、2 條屬鎖與槽位之另案、1 條為嚴格側,見〈已知缺口〉000) |
@@ -75,6 +77,7 @@
 | 決定刪除或回收時機之鍵給了而無效即拒(`strictNumOr`;`createRsi` 組裝期拒;刪資料前先拒) | 落地(2026-12-19;晚於 1.0.61) | REC-25;`unit-cfgInvalid` CI01、CI08 ~ CI10、CI14、CI14b、CI17、CI18,`unit-numInput` NI08b / NI08c,`unit-resumeFix` RF38;預設值邊界另見 `unit-lock`、`unit-store`、`unit-runnerCleanup` 之 2026-12-19 案 |
 | 含時機鍵或刪除對象選擇鍵之 opt / cfg 節給了而非一般物件即拒(`strictObjOr`;`createRsi` 組裝期拒 `claims` / `generation` / `policyDev` / `runner` 節) | 落地(2026-12-19;晚於 1.0.62) | REC-25;`unit-cfgInvalid` CI02、CI19 ~ CI28 |
 | 寫入 / 刪除位置之路徑鍵給了而無效即拒(`strictPathOr`;先於任何寫入與刪除);`clearGenRequest` 只有 `opt` 整個未給才清除任何標記,給物件只清 `round` / `seen` 所選者,未知鍵拒 | 落地(2026-12-19;晚於 1.0.62) | REC-25;`unit-cfgInvalid` CI19、CI29 ~ CI34 |
+| 組路徑之名稱 / 片段須為單一檔名片段(鎖名、節點 id 之寫入站點;拒跳出夾外者,不建不刪) | 落地(2026-12-20;晚於 1.0.63) | REC-25;`unit-cfgInvalid` CI35、CI36 |
 | 續跑之後續:續跑輪報告臂數取開輪時之紀錄、已結束輪之未處理加派補記 `roundClosed`、結案 `nAddRejected` 以實際筆數、`rsi.lastRound()`、`ADD_CODE_TEXT` / `ADD_CODES` 自 `index.mjs` 匯出 | 落地(2026-12-19;晚於 1.0.59,未提交) | REC-24;`unit-resumeFix` RF38 ~ RF45 與 RF39b、`unit-protocol` |
 | 數值與時限輸入先判為有效數字(wsemi `isenum` / `iseint` / `isPlainObj`):CLI `int` / `num` 與 `--args-file` 內容、`auto` 之 `deadlineAt`(給了而無效 ⇒ 探索前拋錯)與 `cfg.dream.minIntervalMs`、心跳之 `ms`(交給 `setInterval` 之延遲恆在 [1000, 2147483647])、`runJobs` 之 `reclaimDays`、`writeFileAtomic` 之 `retryMs`;行程存活判定改 wsemi `isPidAlive`(`pidAlive` 匯出名不變)(README〈Breaking changes〉) | 落地(2026-12-07;未提交、未發布;`dist/` 待發布流程重產) | REC-23、REC-18(wsemi 單檔增為六個);`unit-numInput` NI01 ~ NI10(40 案),`unit-package` ② |
 

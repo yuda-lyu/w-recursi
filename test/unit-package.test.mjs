@@ -5,7 +5,7 @@
 //   .gitignore 列 CLAUDE*.md、不排除 sgud / src / dist / test/tools);根目錄範本檔齊備;LICENSE 為 MIT 且署名同作者
 // ② 依賴對帳:src/ 實際 import 之 npm 套件僅 lodash-es(單函數路徑;由 wsemi 之依賴帶入,package.json 只宣告 wsemi);toolg/ 只用 w-package-tools;
 //   node 內建模組一律無 node: 前綴,且與 toolg/gDistRollup.mjs 之 external / globals 清單一致
-//   (wsemi 之引用限 getTrace〔觀察回調〕、iseint〔整數設定鍵與命令列 int 之判定〕、isPathInside〔cli --out 守門、寫域守門與 job tag 之路徑內判定〕、
+//   (wsemi 之引用限 getTrace〔觀察回調〕、iseint〔整數設定鍵與命令列 int 之判定〕、isPathInside〔cli --out 守門、寫域守門與 job tag 之路徑內判定〕、isFileName〔鎖名與節點 id 之單一檔名片段判定(core/optNum.strictChildPath)〕、
 //    isPidAlive〔行程存活判定〕、isenum〔數值與時限設定鍵之有效數字判定〕、isPlainObj〔--args-file 內容與 opt / cfg 節之判定(core/optNum.strictObjOr)〕、isestr、
 //    fsDeleteFolderSafe〔工作夾刪除〕、genID 與 execProcessListSync 等單一實作;排程第 951 項)
 // ③ npm 打包清單(npm pack --dry-run):含 sgud/ 四份索引、test/tools/ 全部檔、聚合入口、README、LICENSE、package.json;不含 CLAUDE*.md、tmp、test/_tmp、node_modules
@@ -144,7 +144,7 @@ describe('unit-package', function() {
     })
 
     describe('② 依賴對帳與按需引入', () => {
-        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 execProcessListSync、fsDeleteFolderSafe、genID、getTrace、isestr、iseint、isPathInside、isPidAlive、isenum、isPlainObj);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
+        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 execProcessListSync、fsDeleteFolderSafe、genID、getTrace、isestr、iseint、isPathInside、isFileName、isPidAlive、isenum、isPlainObj);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
             let bare = bareOf(srcFiles())
             let pkgs = new Set([...bare.keys()].filter((s) => !isBuiltin(s)).map(pkgNameOf))
             //2026-11-14:wsemi 只用觀察回調之單一實作 wsemi/src/getTrace.mjs(計時器相關函數之制式;core/jsonl 之 writeFileAtomic)
@@ -154,7 +154,8 @@ describe('unit-package', function() {
             //2026-12-12(輪內續跑;REC-24):續跑之 job tag 與加派請求之檔名亂碼用 wsemi genID(不自寫 Math.random 之亂碼;genIDSeq 另帶 uuid 依賴, 不用);
             //  認領 / 心跳之 pid 重用判定(F6)以 wsemi execProcessListSync 取 pid 之現行程序啟動時刻(不引用 os ⇒ 內建模組清單不變)
             //rs1364:刪夾收斂為 wsemi fsDeleteFolderSafe(不自寫重試刪除);非空字串判定用 isestr
-            let WSEMI = ['execProcessListSync', 'fsDeleteFolderSafe', 'genID', 'getTrace', 'iseint', 'isenum', 'isestr', 'isPathInside', 'isPidAlive', 'isPlainObj']
+            //2026-12-20:組成寫入 / 刪除路徑之名稱須為單一檔名片段, 用 wsemi isFileName(不自寫分隔字元判定)
+            let WSEMI = ['execProcessListSync', 'fsDeleteFolderSafe', 'genID', 'getTrace', 'iseint', 'isenum', 'isestr', 'isFileName', 'isPathInside', 'isPidAlive', 'isPlainObj']
             assert.deepStrictEqual([...pkgs].sort(), ['lodash-es', 'wsemi'], `src/ 只應引用 lodash-es 與 wsemi(${WSEMI.join('、')})`)
             assert.deepStrictEqual([...bare.keys()].filter((s) => pkgNameOf(s) === 'wsemi').sort(), WSEMI.map((f) => `wsemi/src/${f}.mjs`).sort(), `wsemi 只引用 ${WSEMI.join('、')}`)
             for (let f of WSEMI) { assert.doesNotThrow(() => import.meta.resolve(`wsemi/src/${f}.mjs`), f) }
