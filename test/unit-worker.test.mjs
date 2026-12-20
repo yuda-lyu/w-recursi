@@ -1,6 +1,7 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import { execFileSync } from 'child_process'
 import { runJobs, jobKey } from '../src/eval/runner.mjs'
 import { slotsInUse } from '../src/core/slots.mjs'
 import * as toy from './tools/toy.mjs'
@@ -72,6 +73,35 @@ describe('eval/runner + eval/worker:子程序評估', function () {
         let r = await runJobs([{ id: 'a', spec: P(1, 1) }], { mode: 'spawn', evaluatorModule: path.join(FD_TEST, 'tools', 'nullPolicy.mjs'), workers: 1, tmpDir: t.dir, tag: 'w3' })
         assert.equal(r.results.get('a').ok, false); assert.match(r.results.get('a').error, /worker 無結果/)
         assert.notEqual(r.exits[0], 0)
+        //worker 之日誌指名缺 evaluate 之模組
+        assert.match(fs.readFileSync(path.join(t.dir, 'jobs', 'w3', 'w0.log'), 'utf8'), /評估器模組未匯出 evaluate:[^\r\n]*nullPolicy\.mjs/)
+    })
+    it('worker:createContext 收 ctxOpt;無 meta 匯出 ⇒ meta 為 null;結果帶耗時 ms;dispose 以 ctx 呼叫且其回傳之 thenable 被等候', async function () {
+        this.timeout(60000)
+        let mod = path.join(t.dir, 'w6ev.mjs')
+        let mark = path.join(t.dir, 'w6disposed.txt')
+        fs.writeFileSync(mod, [
+            "import fs from 'fs'",
+            'export let createContext = async (o) => ({ name: o.name, mark: o.mark })',
+            'export let evaluate = async (spec, ctx) => ({ name: ctx.name })',
+            '//thenable:未被 await 即不會呼叫 then',
+            'export let dispose = (ctx) => ({ then: (ok) => { fs.writeFileSync(ctx.mark, ctx.name); ok() } })',
+        ].join('\n'))
+        let r = await runJobs([{ id: 'a', spec: P(1, 1) }], { mode: 'spawn', evaluatorModule: mod, ctxOpt: { name: 'T7', mark }, workers: 1, tmpDir: t.dir, tag: 'w6' })
+        let res = r.results.get('a')
+        assert.deepStrictEqual(res.raw, { name: 'T7' }, 'createContext 收到 ctxOpt')
+        assert.strictEqual(res.meta, null, '無 meta 匯出')
+        assert.ok(Number.isInteger(res.ms) && res.ms >= 0, `ms=${res.ms}`)
+        assert.strictEqual(fs.readFileSync(mark, 'utf8'), 'T7', 'dispose 以 ctx 呼叫且被等候')
+        assert.deepStrictEqual(r.exits, [0])
+        //固定清單模式(worker.mjs 檔頭之 --jobs 用法;job 未嵌 key):列之 key 為 null
+        let fpJobs = path.join(t.dir, 'w6jobs.json')
+        let fpOut = path.join(t.dir, 'w6out.jsonl')
+        fs.writeFileSync(fpJobs, JSON.stringify([{ id: 'b', spec: P(2, 2) }]))
+        execFileSync(process.execPath, [path.join(FD_TEST, '..', 'src', 'eval', 'worker.mjs'), '--module', mod, '--jobs', fpJobs, '--out', fpOut, '--ctx', JSON.stringify({ name: 'T8', mark })], { windowsHide: true, stdio: 'pipe' })
+        let line = JSON.parse(fs.readFileSync(fpOut, 'utf8'))
+        assert.strictEqual(line.key, null, 'job 無 key ⇒ 列之 key 為 null')
+        assert.deepStrictEqual(line.raw, { name: 'T8' })
     })
     it('同程序模式:workers 上限 = job 數;createContext 一次', async () => {
         let n = 0

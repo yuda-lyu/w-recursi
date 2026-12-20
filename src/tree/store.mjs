@@ -18,7 +18,9 @@ import { withLock } from '../core/lock.mjs'
 import { readJsonl, writeJsonl, appendJsonl, writeFileAtomic } from '../core/jsonl.mjs'
 import { specHash, nowIso } from '../core/canonical.mjs'
 import { pidAlive } from '../core/proc.mjs'
-import { intOr, strictNumOr, strictObjOr, strictChildPath } from '../core/optNum.mjs'
+import { intOr, readerOf, strictChildPath } from '../core/optNum.mjs'
+import isfun from 'wsemi/src/isfun.mjs'
+import isstr from 'wsemi/src/isstr.mjs'
 
 
 //發現樹之儲存(多 session 併行安全:所有「讀 → 改 → 整檔重寫」皆在跨程序鎖內)
@@ -81,7 +83,7 @@ export const FRONTIER_BLOCKED = 'blocked'
 export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     //claims.staleMs 決定無 pid 之舊認領何時回收:未給 / null = 2 小時;給了而無效('' / 負 / 非有效數字)⇒ 拋錯(改用預設會以較短之期限回收使用端想保留之認領)
     //  claims 節本身給了而非一般物件亦拒(照讀讀不到 staleMs 而改用預設)
-    let staleMs = strictNumOr(get(strictObjOr(claims, {}, 'claims'), 'staleMs', null), 2 * 3600000, 'claims.staleMs', { use: 'nonnegative' })
+    let staleMs = readerOf(claims, 'claims').strictNum('staleMs', 2 * 3600000, { use: 'nonnegative' }, 'a non-negative number')
     let lock = (fn, name = 'tree') => withLock(fn, { dir: paths.tree, name })
     let fpNode = (id) => path.join(paths.nodes, `${id}.json.gz`)
     let readNode = (id) => { let fp = fpNode(id); if (!fs.existsSync(fp)) { return null } return JSON.parse(zlib.gunzipSync(fs.readFileSync(fp)).toString('utf8')) }
@@ -218,7 +220,7 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     //    改為認領者存活即不回收(pid 被重用而永佔者由狀態列之認領時刻判讀);opt.staleMs 只影響 claim.pid 缺失之舊紀錄
     //  opt.staleMs 給了而無效、opt 給了而非一般物件 ⇒ 於取鎖(可回收殘鎖)之前拋錯, 不動任何認領
     let reclaimStale = (opt = {}) => {
-        let ms = strictNumOr(get(strictObjOr(opt, {}, 'opt'), 'staleMs', null), staleMs, 'opt.staleMs', { use: 'nonnegative' })
+        let ms = readerOf(opt, 'opt').strictNum('staleMs', staleMs, { use: 'nonnegative' }, 'a non-negative number')
         return lock(() => {
             let rows = listIndex()
             let out = []
@@ -273,7 +275,7 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
         paths.ensure()
         let rr = new Set(castArray(rerun))
         return lock(() => {
-            if (typeof guard === 'function' && guard() === false) { return { claimed: [], skipped: [], live: [], aborted: true } }
+            if (isfun(guard) && guard() === false) { return { claimed: [], skipped: [], live: [], aborted: true } }
             let rows = listIndex()
             let { cands, skipped, live } = resumeJudge(ids, { round, isLive, rr })
             if (live.length) { return { claimed: [], skipped, live } }
@@ -333,7 +335,7 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
             let rows = listFrontier()
             let now = nowIso()
             let tag = round !== null && round !== undefined ? `r${String(round).padStart(3, '0')} ` : ''
-            let noteOf = (r, s) => { let prev = r.note === undefined || r.note === null ? '' : (typeof r.note === 'string' ? r.note : JSON.stringify(r.note)); return prev ? `${prev};${s}` : s }
+            let noteOf = (r, s) => { let prev = r.note === undefined || r.note === null ? '' : (isstr(r.note) ? r.note : JSON.stringify(r.note)); return prev ? `${prev};${s}` : s }
             let brief = (s) => String(s || '').replace(/\s+/g, ' ').slice(0, 160)
             let changed = false
             for (let r of rows) {

@@ -15,7 +15,7 @@ import { acquireSlots, tryAcquireSlots, releaseSlots } from '../core/slots.mjs'
 import { sha, canonicalJson } from '../core/canonical.mjs'
 import { withLock } from '../core/lock.mjs'
 import { pidAlive } from '../core/proc.mjs'
-import { intOr, numOr, strictNumOr, strictObjOr, isPathStr, strictPathOr } from '../core/optNum.mjs'
+import { intOr, numOr, readerOf, isPathStr, strictPathOr } from '../core/optNum.mjs'
 
 
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'worker.mjs')
@@ -83,13 +83,13 @@ let archiveLogs = (fd, tag, logDir, head) => {
  * fs.rmSync(dir, { recursive: true, force: true })
  */
 export let reclaimJobDirs = (fdJobs, opt = {}) => {
-    let o = strictObjOr(opt, {}, 'opt')
-    let { logDir = null, exclude = [] } = o
+    let rd = readerOf(opt, 'opt')
+    let { logDir = null, exclude = [] } = opt ?? {}
     logDir = strictPathOr(logDir, null, 'opt.logDir')
     if (exclude !== null && !(Array.isArray(exclude) && exclude.every(isPathStr))) {
         throw new Error('invalid opt.exclude: must be an array of non-empty strings')
     }
-    let days = strictNumOr(o.days, 7, 'opt.days', { use: 'nonnegative' })
+    let days = rd.strictNum('days', 7, { use: 'nonnegative' }, 'a non-negative number')
     let out = { removed: [], kept: [] }
     let ex = new Set((exclude || []).map((x) => path.resolve(x)))
     let ents = []
@@ -166,14 +166,15 @@ let isTransient = (e) => { try { return !!e && e.transient === true } catch (err
  */
 export let runJobs = async (jobs, opt = {}) => {
     //opt 含刪除時機(reclaimDays)與刪除對象(tag、tmpDir、keepDir、logDir)之鍵 ⇒ 給了而非一般物件即 reject, 先於任何寫入與刪除;null / 未給 = 未給
-    let O = { mode: 'spawn', ...strictObjOr(opt, {}, 'opt') }
+    readerOf(opt, 'opt')
+    let O = { mode: 'spawn', ...opt }
     //決定刪除時機之鍵:給了而無效即拒, 先於任何寫入與刪除(0 與負數 = 不回收, 為文件所載之關閉方式, 故不設下界)
-    let reclaimDays = strictNumOr(O.reclaimDays, 7, 'opt.reclaimDays')
+    let reclaimDays = readerOf(O, 'opt').strictNum('reclaimDays', 7, {}, 'a valid number')
     //決定寫入與刪除位置之路徑鍵:給了而無效即拒, 先於任何寫入與刪除(與 mode、有無 job 無關;null / 未給 = 預設)
     strictPathOr(O.tmpDir, null, 'opt.tmpDir')
     strictPathOr(O.logDir, null, 'opt.logDir')
-    let slotsOpt = strictObjOr(O.slots, null, 'opt.slots')
-    if (slotsOpt && !isPathStr(slotsOpt.dir)) {
+    readerOf(O.slots, 'opt.slots')
+    if (O.slots && !isPathStr(O.slots.dir)) {
         throw new Error('invalid opt.slots.dir: must be a non-empty string')
     }
     O.workers = intOr(O.workers, 4, { min: 1 })

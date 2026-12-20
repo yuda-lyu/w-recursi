@@ -769,9 +769,9 @@ describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之�
             check(name, passedGuard, cli(['--out', out], away))
         }
         if (process.platform === 'win32') {
-            //他機分享之 UNC ⇒ 在外。子行程內擋下對 UNC 之 realpath(不觸及網路;主機名取保留之 .invalid)
+            //他機分享之 UNC ⇒ 在外。子行程內擋下對 UNC 之 realpath / lstat / stat(不觸及網路;主機名取保留之 .invalid)
             let noUnc = path.join(t.dir, `${tag}-nounc.mjs`)
-            fs.writeFileSync(noUnc, 'import fs from "fs"\nlet real = fs.realpathSync.native\nfs.realpathSync.native = (p, ...a) => {\n    if (/^[\\\\/]{2}/.test(String(p))) {\n        throw Object.assign(new Error("unc blocked in test"), { code: "ENOENT" })\n    }\n    return real(p, ...a)\n}\n')
+            fs.writeFileSync(noUnc, 'import fs from "fs"\nlet block = (fn) => (p, ...a) => {\n    if (/^[\\\\/]{2}/.test(String(p))) {\n        throw Object.assign(new Error("unc blocked in test"), { code: "ENOENT" })\n    }\n    return fn(p, ...a)\n}\nfs.realpathSync.native = block(fs.realpathSync.native)\nfs.lstatSync = block(fs.lstatSync)\nfs.statSync = block(fs.statSync)\n')
             check('他機分享之 UNC', passedGuard, cli(['--out', `${sep}${sep}nohost.invalid${sep}share${sep}a.md`], away, cfgFp, ['--import', pathToFileURL(noUnc).href]))
         }
         if (process.platform === 'win32') {
@@ -803,6 +803,46 @@ describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之�
         finally {
             for (let l of [alias, outLink]) {
                 fs.rmSync(l, { force: true })
+            }
+        }
+        //實際位置讀不到(懸空連結)⇒ 無從判定是否在夾內 ⇒ 拒(訊息另立), 不論指向何處;含 NUL 者取 NUL 段之前之部分比對實際路徑
+        let unreadable = (r) => r.status === 2 && r.stderr.includes('--out 之實際位置無法讀取(懸空連結、無權限等), 無從判定是否在狀態根之 governance 夾內(未執行任何動作)') && !r.stdout.includes(head)
+        let alias2 = path.join(t.dir, `${tag}-link2`)
+        let toOut = path.join(t.dir, `${tag}-dangle-out`)
+        let toGov = path.join(t.dir, `${tag}-dangle-gov`)
+        try {
+            fs.symlinkSync(gov, alias2, 'junction')
+            fs.symlinkSync(path.join(outDir, 'nodir'), toOut, 'junction')
+            fs.symlinkSync(path.join(gov, 'nodir'), toGov, 'junction')
+            check('懸空連結(指向夾外)之下', unreadable, cli(['--out', path.join(toOut, 'a.md')], away))
+            check('懸空連結(指向夾內不存在處)之下', unreadable, cli(['--out', path.join(toGov, 'a.md')], away))
+            check('懸空連結本身', unreadable, cli(['--out', toOut], away))
+            fs.writeFileSync(argsFp, JSON.stringify({ out: `${alias2}${sep}a\0b` }))
+            check('經 junction 別名之含 NUL 子項', rejected, cli(['--args-file', argsFp], away))
+            fs.writeFileSync(argsFp, JSON.stringify({ out: `${toOut}${sep}a\0b` }))
+            check('懸空連結下之含 NUL 路徑', unreadable, cli(['--args-file', argsFp], away))
+        }
+        finally {
+            for (let l of [alias2, toOut, toGov]) {
+                fs.rmSync(l, { force: true })
+            }
+        }
+        //懸空之檔案符號連結(本機不可建立者以子行程替身模擬:lstat 有該項目而 realpath 回不存在)
+        let fileLink = path.join(t.dir, `${tag}-filelink.md`)
+        let pre = []
+        let realLink = true
+        try { fs.symlinkSync(path.join(outDir, 'gone.md'), fileLink, 'file') } catch (e) { realLink = false }
+        if (!realLink) {
+            let stub = path.join(t.dir, `${tag}-filelink-stub.mjs`)
+            fs.writeFileSync(stub, `import fs from "fs"\nimport path from "path"\nlet fake = ${JSON.stringify(fileLink)}\nlet is = (p) => path.resolve(String(p)) === fake\nlet rp = fs.realpathSync.native\nlet ls = fs.lstatSync\nfs.realpathSync.native = (p, ...a) => {\n    if (is(p)) {\n        throw Object.assign(new Error("stub"), { code: "ENOENT" })\n    }\n    return rp(p, ...a)\n}\nfs.lstatSync = (p, ...a) => ls(is(p) ? process.execPath : p, ...a)\n`)
+            pre = ['--import', pathToFileURL(stub).href]
+        }
+        try {
+            check('懸空檔案符號連結本身', unreadable, cli(['--out', fileLink], away, cfgFp, pre))
+        }
+        finally {
+            if (realLink) {
+                fs.rmSync(fileLink, { force: true })
             }
         }
         //../x 與 ..foo 之同名兄弟:未設寫域守門時在外者實際寫出

@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import { pathToFileURL } from 'url'
+import isfun from 'wsemi/src/isfun.mjs'
 
 
 //通用評估 worker(子程序;由 eval/runner.mjs 派發):載入領域評估器模組一次, 逐 job 評估, 每 job 一行寫出(可中斷續跑)
@@ -22,8 +23,8 @@ let ctxOpt = JSON.parse(argOf('--ctx', '{}'))
 let protocol = JSON.parse(argOf('--protocol', '{}'))
 
 let mod = await import(pathToFileURL(path.resolve(modPath)).href)
-if (typeof mod.evaluate !== 'function') { throw new Error(`評估器模組未匯出 evaluate:${modPath}`) }
-let ctx = typeof mod.createContext === 'function' ? await mod.createContext(ctxOpt) : null
+if (!isfun(mod.evaluate)) { throw new Error(`評估器模組未匯出 evaluate:${modPath}`) }
+let ctx = isfun(mod.createContext) ? await mod.createContext(ctxOpt) : null
 //續跑:out 檔已有之列只在 job 鍵(runner 於 jobs / queue 檔嵌入之 key = id + 規格 + 協定)相同時才沿用;同 tag 重複呼叫留下之舊列(協定 / 規格不同)不算已完成
 let done = new Set()
 const RETRY_FAILED = argv.includes('--retry-failed')
@@ -35,7 +36,7 @@ let runOne = async (job) => {
     let line
     try {
         let raw = await mod.evaluate(job.spec, ctx, job.protocol || protocol)
-        line = { id: job.id, key: job.key || null, ok: true, raw, meta: typeof mod.meta === 'function' ? mod.meta(ctx) : null, ms: Date.now() - t }
+        line = { id: job.id, key: job.key || null, ok: true, raw, meta: isfun(mod.meta) ? mod.meta(ctx) : null, ms: Date.now() - t }
         console.log(`${job.id} ok (${line.ms} ms)`)
     }
     catch (e) {
@@ -68,4 +69,4 @@ else {
         await runOne(job)
     }
 }
-if (typeof mod.dispose === 'function') { await mod.dispose(ctx) }
+if (isfun(mod.dispose)) { await mod.dispose(ctx) }

@@ -60,20 +60,30 @@ let cfg = (await import(pathToFileURL(path.resolve(V.config)).href)).default
 const WRITES = { init: true, rescore: true, explore: !V.dry, dream: !!V.accept, auto: !V.dry, turning: !!V.push, reclaim: true, evidence: true, invalidate: true, arms: false, proposals: !!V.out, decide: true }
 if (WRITES[MODE] && isFunction(cfg.beforeWrite)) { cfg.beforeWrite(`w-recursi cli --mode ${MODE}`) }
 let rsi = createRsi(cfg)
-//寫入使用者所給路徑之模式(--out:arms、proposals):不得指向狀態根之 governance 夾(提案帳正本與擴充檔由治理於鎖內寫;proposals 2026-11-14、arms 2026-11-30):字面路徑與實際路徑(經 junction / 符號連結解析)皆比對
+//寫入使用者所給路徑之模式(--out:arms、proposals):不得指向狀態根之 governance 夾(提案帳正本與擴充檔由治理於鎖內寫;proposals 2026-11-14、arms 2026-11-30):字面路徑與實體位置(wsemi isPathInside 之 real:跟進 junction / 符號連結、dev / ino 身分比對)皆比對
+//  實體位置讀不到(懸空之符號連結或 junction、權限等)⇒ 無從判定, 拒(寫入會經連結建立於他處)
 //  判定先於任何寫入(含下列之狀態根初始化)⇒ 被拒 = 未執行任何動作
 let outFp = V.out ? path.resolve(V.out) : null
 if (outFp) {
-    let realOf = (abs) => { let cur = abs, rest = []; for (;;) { try { return path.join(fs.realpathSync.native(cur), ...rest.slice().reverse()) } catch (e) { let up = path.dirname(cur); if (up === cur) { return abs } rest.push(path.basename(cur)); cur = up } } }
     //p 為 d 本身或其下任一項(含以 .. 起首之名):以 path.relative 之結果接回 d 後交 wsemi isPathInside(嚴格版)判, 加同一路徑;含 NUL 者代換為佔位字元後依字面判定(isPathInside 對含 NUL 者回 false)
     //  接回之由:path.relative 把伺服器名為磁碟代號形之 UNC 視同本機磁碟路徑, 本守門照此拒收, 而 isPathInside 對根不同之兩路徑回 false
-    //  opt.path 注入 node 之 path:未給時 wsemi 以 process.getBuiltinModule 取得, 較舊之 Node 取不到而一律回 false(守門失效)
+    //  opt.path / opt.fs 注入 node 之 path / fs:未給時 wsemi 以 process.getBuiltinModule 取得, 較舊之 Node 取不到即拋錯
     let lit = (s) => s.replaceAll('\0', '\x01')
     let inside = (p, d) => {
         let rel = path.relative(lit(d), lit(p))
         return rel === '' || (!path.isAbsolute(rel) && isPathInside(lit(d), path.join(lit(d), rel), { path }))
     }
-    if (inside(outFp, rsi.paths.governance) || inside(realOf(outFp), realOf(rsi.paths.governance))) { die('--out 不得指向狀態根之 governance 夾(提案帳正本與擴充檔由治理寫入)') }
+    //含 NUL 者之實體位置:取第一個含 NUL 之段以前之部分(其後不可能是既存項目)
+    let segs = outFp.split(path.sep)
+    let iNul = segs.findIndex((s) => s.includes('\0'))
+    let probe = iNul < 0 ? outFp : segs.slice(0, iNul).join(path.sep) + path.sep
+    let gov = rsi.paths.governance
+    let hit = inside(outFp, gov)
+    if (!hit) {
+        try { hit = isPathInside(gov, probe, { path, fs, real: true, includeSelf: true }) }
+        catch (e) { die('--out 之實際位置無法讀取(懸空連結、無權限等), 無從判定是否在狀態根之 governance 夾內') }
+    }
+    if (hit) { die('--out 不得指向狀態根之 governance 夾(提案帳正本與擴充檔由治理寫入)') }
 }
 //治理之 proposals(唯讀)/ decide(只寫治理檔)不初始化狀態根(2026-11-14:全新之狀態根不因查詢或被拒之審定而建夾)
 if (!['proposals', 'decide'].includes(MODE)) {

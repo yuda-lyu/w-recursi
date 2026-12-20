@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
-import { strictObjOr, strictPathOr } from './optNum.mjs'
+import isstr from 'wsemi/src/isstr.mjs'
+import { readerOf, strictPathOr } from './optNum.mjs'
 
 
 //輪夾之名(單一來源;2026-10-09 —— 輪序原以字典序排, r1000 起取錯末輪 / 摘要序亂;領域端以 `^r\d{3}$` 辨識 ⇒ r1000 起靜默漏輪)
@@ -36,7 +37,7 @@ export let roundNameOf = (n) => `r${String(n).padStart(3, '0')}`
  * console.log(isRoundDir('r052'), isRoundDir('r1000'), isRoundDir('r52'), isRoundDir('r000'))
  * // => true true false false
  */
-export let isRoundDir = (s) => typeof s === 'string' && RE_ROUND.test(s)
+export let isRoundDir = (s) => isstr(s) && RE_ROUND.test(s)
 /**
  * 輪夾名轉輪號;非正規輪夾名回 null
  *
@@ -81,7 +82,8 @@ export let listRoundDirs = (fd) => (fs.existsSync(fd) ? fs.readdirSync(fd).filte
 export let makePaths = (root, opt = {}) => {
     if (!root) { throw new Error('makePaths: 缺 root') }
     //root 與 tmp 決定寫入位置:給了而無效即拒(null / 未給之 opt、opt.tmp = 預設)
-    let tmp = strictPathOr(strictObjOr(opt, {}, 'opt').tmp, null, 'opt.tmp')
+    readerOf(opt, 'opt')
+    let tmp = strictPathOr(opt?.tmp, null, 'opt.tmp')
     let R = path.resolve(strictPathOr(root, null, 'root'))
     let P = {
         root: R,

@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import getTrace from 'wsemi/src/getTrace.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
+import isfun from 'wsemi/src/isfun.mjs'
 import { assertWriteRoot } from './writeRoot.mjs'
 
 
@@ -138,7 +139,7 @@ export let readJsonl = (fp, opt = {}) => {
     }
     if (bad.length) {
         warnLine(`${fp}:略過非 JSON 之中間列 ${bad.length} 列(第 ${bad.slice(0, 5).join('、')}${bad.length > 5 ? ' …' : ''} 列;readJsonl skipBad)`)
-        if (opt && typeof opt.onBad === 'function') { try { opt.onBad(bad) } catch (e) {} }
+        if (opt && isfun(opt.onBad)) { try { opt.onBad(bad) } catch (e) {} }
     }
     return out
 }

@@ -20,6 +20,8 @@ import { makeTmp, FD_PACK } from './tools/tmpdir.mjs'
 //  WR07 根內判定(REC-22)之表列案:.. 起首之名、.. / ../x、根本身、子項、絕對路徑在外、Windows 大小寫與另一磁碟;字面與實際路徑兩道皆嚴格
 //  WR08 根內判定之邊界輸入:根不同之 UNC(伺服器名寫成磁碟代號形)、根下之磁碟代號形段、檔案系統根本身、含 NUL ⇒ 不可寫
 //  WR09 取不到 process.getBuiltinModule 之執行環境:寫域守門與 CLI --out 守門之判定相同(兩處皆以 opt.path 注入 node 之 path)
+//  WR10 根內之懸空目錄連結(指向不存在處)⇒ 實際位置讀不到 ⇒ 不可寫;根本身為懸空連結者同, 多根之他根照常
+//  WR11 根內之懸空檔案符號連結 ⇒ 不可寫(appendJsonl 不得經連結於根外建檔)
 describe('core/writeRoot:寫域守門', function () {
     let t, W
     before(async () => { t = makeTmp('writeRoot'); W = await import('../src/core/writeRoot.mjs').catch(() => null) })
@@ -211,6 +213,76 @@ describe('core/writeRoot:寫域守門', function () {
         let menu = path.join(t.dir, 'r9menu.md')
         let passed = cli('--mode', 'arms', '--out', menu)
         assert.ok(passed.status === 0 && fs.existsSync(menu), `exit ${passed.status} ${passed.stderr}`)
+    })
+
+    it('WR10 根內之懸空目錄連結(指向不存在處)⇒ 實際位置讀不到 ⇒ 不可寫;根本身為懸空連結者同, 多根之他根照常', function () {
+        assert(W, 'core/writeRoot.mjs 須存在')
+        let root = path.join(t.dir, 'r10'), outside = path.join(t.dir, 'r10out'), other = path.join(t.dir, 'r10b')
+        for (let d of [root, outside, other]) { fs.mkdirSync(d, { recursive: true }) }
+        let linkOut = path.join(root, 'j') //根內, 指向根外之不存在處
+        let linkIn = path.join(root, 'jin') //根內, 指向根內之不存在處
+        let rootLink = path.join(t.dir, 'r10root') //根本身為懸空連結
+        try {
+            try { fs.symlinkSync(path.join(outside, 'nodir'), linkOut, 'junction') } catch (e) { this.skip() }
+            fs.symlinkSync(path.join(root, 'nodir'), linkIn, 'junction')
+            fs.symlinkSync(path.join(t.dir, 'r10gone'), rootLink, 'junction')
+            let ok = (fp, v = root) => W.writeAllowed(fp, { env: { RSI_WRITE_ROOT: v } })
+            let rows = [
+                ['懸空連結下之子項', path.join(linkOut, 'x.json'), root, false],
+                ['懸空連結下之深層子項', path.join(linkOut, 'a', 'x.json'), root, false],
+                ['懸空連結本身', linkOut, root, false],
+                ['指向根內不存在處之懸空連結下', path.join(linkIn, 'x.json'), root, false],
+                ['根本身為懸空連結', path.join(rootLink, 'a.json'), rootLink, false],
+                ['多根:懸空之根不擋他根', path.join(other, 'a.json'), [rootLink, other].join(path.delimiter), true],
+                ['多根:他根下之懸空連結不因多根而放行', path.join(linkOut, 'x.json'), [root, other].join(path.delimiter), false],
+                ['同根之一般子項照常', path.join(root, 'a.json'), root, true],
+            ]
+            let bad = rows.filter(([, fp, v, want]) => ok(fp, v) !== want).map(([name, , , want]) => `${name} 應 ${want}`)
+            assert.deepStrictEqual(bad, [])
+            //寫入原語皆拋守門之錯(非底層之 ENOENT)
+            let fp = path.join(linkOut, 'x.json')
+            withEnv(root, () => {
+                for (let [what, fn] of [['writeJson', () => J.writeJson(fp, { x: 1 })], ['writeFileAtomic', () => J.writeFileAtomic(fp, 'x')], ['writeJsonl', () => J.writeJsonl(fp, [{ x: 1 }])], ['appendJsonl', () => J.appendJsonl(fp, { x: 1 })]]) {
+                    assert.throws(fn, isGuard, `${what} 須拋寫域守門之錯`)
+                }
+            })
+            assert.deepStrictEqual(fs.readdirSync(outside), [], '根外未建任何項')
+        }
+        finally {
+            for (let l of [linkOut, linkIn, rootLink]) {
+                fs.rmSync(l, { force: true })
+            }
+        }
+        assert.deepStrictEqual(fs.readdirSync(root), [], '連結已拆')
+    })
+
+    it('WR11 根內之懸空檔案符號連結(指向根外之不存在檔)⇒ 不可寫;appendJsonl 不經連結於根外建檔', function () {
+        assert(W, 'core/writeRoot.mjs 須存在')
+        let root = path.join(t.dir, 'r11'), outside = path.join(t.dir, 'r11out')
+        for (let d of [root, outside]) { fs.mkdirSync(d, { recursive: true }) }
+        let link = path.join(root, 'log.jsonl'), target = path.join(outside, 'log.jsonl')
+        let real = true
+        try { fs.symlinkSync(target, link, 'file') } catch (e) { real = false }
+        let restore = () => {}
+        if (!real) {
+            //本機不可建立檔案符號連結(Windows 需權限):以替身模擬「項目存在(lstat)而 realpath 回不存在」
+            let rp = fs.realpathSync.native, ls = fs.lstatSync
+            let is = (p) => path.resolve(String(p)) === link
+            fs.realpathSync.native = (p, ...a) => { if (is(p)) { throw Object.assign(new Error('ENOENT: stub'), { code: 'ENOENT' }) } return rp(p, ...a) }
+            fs.lstatSync = (p, ...a) => (is(p) ? ls(outside, ...a) : ls(p, ...a))
+            restore = () => { fs.realpathSync.native = rp; fs.lstatSync = ls }
+        }
+        try {
+            assert.equal(W.writeAllowed(link, { env: { RSI_WRITE_ROOT: root } }), false)
+            withEnv(root, () => { assert.throws(() => J.appendJsonl(link, { a: 1 }), isGuard) })
+            assert(!fs.existsSync(target), '根外未建檔')
+        }
+        finally {
+            restore()
+            if (real) {
+                fs.rmSync(link, { force: true })
+            }
+        }
     })
 
     it('WR05 引擎之寫者:根外之狀態根 ⇒ explore 於建輪夾前拋(不建輪夾、不寫樹);乾跑照常;init / 請求 / 升版 / 清除標記皆守', async function () {

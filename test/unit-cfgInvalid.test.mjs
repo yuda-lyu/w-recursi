@@ -57,6 +57,8 @@ import { makeTmp, FD_TEST } from './tools/tmpdir.mjs'
 //  CI34 withLock 之 dir / name
 //  CI35 withLock 之 name 含路徑字元 ⇒ 拒絕(鎖夾不得落在 dir 之外)
 //  CI36 store 之節點 id 含路徑字元 ⇒ 寫入類拒絕(節點檔不得落在節點夾之外)
+//  CI37 時機鍵之存取器拋錯 ⇒ 固定之 invalid <名> 訊息(不帶原錯誤), 不動資料(2026-12-20)
+//  CI38 staleMs / heartbeatStaleMs 之下界(0.5、1 照收)與接續判定之預設 2 小時(2026-12-20)
 //  CI20 reclaimStale 之 opt 非一般物件 ⇒ 拒絕且認領不動
 //  CI21 makeStore 之 claims 節非一般物件 ⇒ 拒絕
 //  CI22 markerStale 之 opt 非一般物件 ⇒ 拒絕(有無標記皆拒)
@@ -324,7 +326,7 @@ describe('設定鍵之無效值處置', function () {
         let min = mk('ci12e', { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 })
         assert.deepStrictEqual(_.pick(min.budget, ['arms', 'novelty', 'global', 'rounds', 'workers', 'maxGlobalWorkers']), { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 })
         //optNum 之預設匯出 = 具名匯出(本套件之模組慣例)
-        assert.deepStrictEqual(Object.keys(optNum).sort(), ['budgetOf', 'intOr', 'isPathStr', 'numOr', 'strictChildPath', 'strictNumOr', 'strictObjOr', 'strictPathOr'])
+        assert.deepStrictEqual(Object.keys(optNum).sort(), ['budgetOf', 'intOr', 'isPathStr', 'numOr', 'readerOf', 'strictChildPath', 'strictPathOr'])
         //budgetOf 之下限本身可用於覆寫(0 覆寫非 0 之預設)
         assert.deepStrictEqual(optNum.budgetOf({ arms: 1, novelty: 1, global: 1, rounds: 1 }, { arms: 0, novelty: 0, global: 0, rounds: 0 }), { arms: 0, novelty: 0, global: 0, rounds: 0 })
         //explore 之覆寫:無效 ⇒ 實例預算(計畫與未覆寫者同)
@@ -770,6 +772,8 @@ describe('設定鍵之無效值處置', function () {
             }
         }
         assert.throws(() => createRsi({ root: dirs('ci28_multi'), domain, claims: 5, runner: 'x' }), { message: 'createRsi: invalid cfg.claims: must be a readable object\ncreateRsi: invalid cfg.runner: must be a readable object' })
+        //節本身之問題先列, 他節之鍵之問題其後列(節有問題者不逐鍵判)
+        assert.throws(() => createRsi({ root: dirs('ci28_order'), domain, claims: { staleMs: -1 }, runner: 'x' }), { message: 'createRsi: invalid cfg.runner: must be a readable object\ncreateRsi: invalid cfg.claims.staleMs: must be a non-negative number' })
         //組裝後改成非一般物件:runnerOpt(explore 取 reclaimDays / keepDir 之處)亦拒
         let rsi = createRsi({ root: dirs('ci28_rt'), domain })
         for (let [i, v] of badObjs({ keepDir: false, reclaimDays: 0 }).entries()) {
@@ -778,6 +782,95 @@ describe('設定鍵之無效值處置', function () {
         }
         rsi.cfg.runner = null
         assert.strictEqual(rsi.runnerOpt().keepDir, true, 'null ⇒ 未給:保留工作夾')
+    })
+
+    it('CI37 決定刪除 / 回收時機之鍵以讀取即拋錯之存取器給入 ⇒ 該鍵之固定訊息(不帶原錯誤), 任何夾、鎖、認領、標記不動', async () => {
+        let thrower = (k, base = {}) => Object.defineProperty(base, k, { enumerable: true, get() { throw new Error('SECRET-FROM-GETTER') } })
+        let a = mkJobs('ci37_jobs')
+        assert.throws(() => reclaimJobDirs(a, thrower('days')), rejects('opt.days', 'non-negative'))
+        assert.deepStrictEqual([has(a, 'fresh'), has(a, 'old')], [true, true])
+        //withLock:死持有者之殘鎖於拒絕時不得被回收
+        let dir = dirs('ci37_lock')
+        let fdLock = path.join(dir, '.lock_tree')
+        let dead = deadPid()
+        fs.mkdirSync(fdLock, { recursive: true })
+        fs.writeFileSync(path.join(fdLock, 'owner'), `${dead} ${new Date().toISOString()} tok`)
+        assert.throws(() => withLock(() => 1, thrower('staleMs', { dir })), rejects('opt.staleMs', 'positive'))
+        assert.ok(fs.readFileSync(path.join(fdLock, 'owner'), 'utf8').startsWith(`${dead} `), '殘鎖不動')
+        assert.throws(() => markerStale({ pid: process.pid, roundDir: dir }, null, thrower('heartbeatStaleMs')), rejects('opt.heartbeatStaleMs', 'positive'))
+        //認領
+        let paths = makePaths(dirs('ci37_tree'))
+        paths.ensure()
+        let store = makeStore({ paths, domain: toy.makeDomain() })
+        store.claimNodes([{ id: 'n1', spec: P(1, 1) }], { round: 1, by: 'me' })
+        let node = store.getNode('n1')
+        node.claim.pid = null; node.claim.at = new Date(Date.now() - 3 * 3600000).toISOString()
+        store.putNode(node)
+        assert.throws(() => store.reclaimStale(thrower('staleMs')), rejects('opt.staleMs', 'non-negative'))
+        assert.throws(() => makeStore({ paths, domain: toy.makeDomain(), claims: thrower('staleMs') }), rejects('claims.staleMs', 'non-negative'))
+        assert.strictEqual(store.getNode('n1').status, STATUS.PLANNED, '認領不動(3 小時前之舊認領)')
+        //組裝期與執行期之 cfg 節
+        let domain = toy.makeDomain()
+        let root = dirs('ci37_cfg')
+        assert.throws(() => createRsi({ root, domain, claims: thrower('staleMs') }), { message: 'createRsi: invalid cfg.claims.staleMs: must be a non-negative number' })
+        assert.strictEqual(fs.existsSync(root), false, '拒絕先於建立狀態根')
+        let rsi = createRsi({ root: dirs('ci37_rt'), domain: toy.makeDomain(), budget: { arms: 2, novelty: 1 }, resume: true }).init()
+        let ex = await rsi.explore({})
+        rsi.cfg.generation = thrower('ttlMs')
+        assert.throws(() => generationCheck(rsi, ex.fd, { debt: { need: 2, got: 0, debt: 2 } }), rejects('cfg.generation.ttlMs', 'non-negative'))
+        assert.strictEqual(fs.existsSync(rsi.paths.genRequest), false, '未寫出標記')
+        rsi.cfg.generation = thrower('heartbeatStaleMs')
+        let fd = path.join(rsi.paths.rounds, 'r002')
+        fs.mkdirSync(fd, { recursive: true })
+        fs.writeFileSync(path.join(fd, 'plan.json'), JSON.stringify({ resumable: { v: 1 }, items: [] }))
+        assert.throws(() => rsi.lastRound(), rejects('cfg.generation.heartbeatStaleMs', 'positive'))
+    })
+
+    it('CI38 staleMs / heartbeatStaleMs 之值域下界與預設:0.5、1 為有效值各讀取處照收;接續判定未給 ⇒ 2 小時(心跳停 1 小時仍存活、停 3 小時不算存活)', () => {
+        let mk = (name, generation) => createRsi({ root: dirs(name), domain: toy.makeDomain(), budget: { arms: 2, novelty: 1 }, resume: true, generation }).init()
+        //開著之輪(有 plan.json 而無 summary.json)⇒ lastRound 讀 heartbeatStaleMs
+        let openRound = (rsi) => {
+            let fd = path.join(rsi.paths.rounds, 'r001')
+            fs.mkdirSync(fd, { recursive: true })
+            fs.writeFileSync(path.join(fd, 'plan.json'), JSON.stringify({ resumable: { v: 1 }, items: [] }))
+            return fd
+        }
+        for (let [i, v] of [0.5, 1].entries()) {
+            assert.strictEqual(withLock(() => 7, { dir: dirs(`ci38l_${i}`), name: 'k', staleMs: v }), 7, `withLock staleMs=${v}`)
+            assert.deepStrictEqual(checkCfg({ generation: { heartbeatStaleMs: v } }).notes, [], `checkCfg heartbeatStaleMs=${v}`)
+            let rsi = mk(`ci38r_${i}`, { heartbeatStaleMs: v })
+            assert.strictEqual(markerStale(null, rsi.paths, { heartbeatStaleMs: v }), null, `markerStale heartbeatStaleMs=${v}`)
+            assert.doesNotThrow(() => generationCheck(rsi, openRound(rsi), { debt: { debt: 0, need: 0 } }), `generationCheck heartbeatStaleMs=${v}`)
+            assert.strictEqual(rsi.lastRound().open, true, `lastRound heartbeatStaleMs=${v}`)
+        }
+        //0 不在值域(正數)⇒ 接續判定拋固定訊息(心跳停滯上限決定回收時機)
+        let rsi0 = mk('ci38z', {})
+        openRound(rsi0)
+        rsi0.cfg.generation = { heartbeatStaleMs: 0 }
+        assert.throws(() => rsi0.lastRound(), rejects('cfg.generation.heartbeatStaleMs', 'positive'))
+        //未給 ⇒ 2 小時:心跳之行程存活(另一行程, 先於心跳時刻啟動), 停滯時間以時鐘前推量
+        let child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { windowsHide: true, stdio: 'ignore' })
+        try {
+            let rsi = mk('ci38d', {})
+            let fd = openRound(rsi)
+            fs.writeFileSync(path.join(fd, HEARTBEAT_FILE), JSON.stringify({ pid: child.pid, beatAt: new Date().toISOString() }))
+            let whyAfter = (hours) => {
+                let real = Date.now
+                let T = real()
+                Date.now = () => T + hours * 3600000
+                try {
+                    return rsi.lastRound().why
+                }
+                finally {
+                    Date.now = real
+                }
+            }
+            assert.strictEqual(whyAfter(1), 'running', '心跳停 1 小時:存活')
+            assert.notStrictEqual(whyAfter(3), 'running', '心跳停 3 小時:不算存活')
+        }
+        finally {
+            child.kill()
+        }
     })
 
     it('CI31 reclaimJobDirs 之 logDir / exclude 含 NUL ⇒ 拋固定訊息, 任何夾都不動', () => {

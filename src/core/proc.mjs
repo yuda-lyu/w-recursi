@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import iseint from 'wsemi/src/iseint.mjs'
 import isPidAlive from 'wsemi/src/isPidAlive.mjs'
+import isstr from 'wsemi/src/isstr.mjs'
 
 
 //行程存活與持有者檔(owner)之共用小工具(2026-09-26;core/lock 與 core/slots 共用, 免兩處各寫一份)
@@ -34,7 +35,7 @@ const RE_ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
  * // => 123 tok null null
  */
 export let ownerOfLine = (raw) => {
-    if (typeof raw !== 'string') { return null }
+    if (!isstr(raw)) { return null }
     let [pid, at, token] = raw.trim().split(' ')
     return iseint(pid, { min: 1 }) && RE_ISO.test(at || '') ? { pid: Number(pid), at, token: token || null } : null
 }

@@ -165,4 +165,22 @@ describe('tree/store:節點 / 認領 / 回收 / 前緣 / lore', function () {
         assert.deepStrictEqual([n.notes.keep, n.notes.stale.was, n.notes.stale.claim.by], ['e2', STATUS.PLANNED, 'me'])
         assert.ok(/^\d{4}-\d\d-\d\dT/.test(n.notes.stale.at), `stale.at=${n.notes.stale.at}`)
     })
+    it('resumeClaims 之 guard 回 false ⇒ 回 { claimed: [], skipped: [], live: [], aborted: true } 且節點不動;resolveFrontier 之閘門拒絕附註接在原附註之後(字串照原文、非字串以 JSON、null / 未有 = 無)(2026-12-20)', () => {
+        let p3 = makePaths(path.join(t.dir, 'noteof'))
+        p3.ensure()
+        let s = makeStore({ paths: p3, domain })
+        //guard:store.resumeClaims 之回傳形狀(tree/store.mjs 之函數註解)
+        s.claimNodes([{ id: 'g1', spec: P(31, 31) }], { round: 1, by: 'me' })
+        let before = s.getNode('g1')
+        assert.deepStrictEqual(s.resumeClaims(['g1'], { round: 1, guard: () => false }), { claimed: [], skipped: [], live: [], aborted: true })
+        assert.deepStrictEqual(s.getNode('g1'), before)
+        //附註之接續
+        s.pushFrontier([{ specHash: 'n1', spec: P(1, 2), note: '原附註' }, { specHash: 'n2', spec: P(2, 3), note: { k: 1 } }, { specHash: 'n3', spec: P(3, 4), note: null }, { specHash: 'n4', spec: P(4, 5) }])
+        s.resolveFrontier(['n1', 'n2', 'n3', 'n4'].map((h) => ({ specHash: h, status: STATUS.REJECTED, why: '理由' })), { round: 2 })
+        let note = (h) => s.listFrontier().find((f) => f.specHash === h).note
+        assert.strictEqual(note('n1'), '原附註;r002 閘門拒絕:理由')
+        assert.strictEqual(note('n2'), '{"k":1};r002 閘門拒絕:理由')
+        assert.strictEqual(note('n3'), 'r002 閘門拒絕:理由')
+        assert.strictEqual(note('n4'), 'r002 閘門拒絕:理由')
+    })
 })

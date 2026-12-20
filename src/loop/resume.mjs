@@ -20,7 +20,7 @@ import { pidAlive } from '../core/proc.mjs'
 import { OCCUPIED, STATUS } from '../tree/store.mjs'
 import { jobKey } from '../eval/runner.mjs'
 import { startHeartbeat, readHeartbeat, HEARTBEAT_MS, HEARTBEAT_STALE_MS, PROC_STARTED_AT } from './generation.mjs'
-import { strictNumOr, strictObjOr } from '../core/optNum.mjs'
+import { readerOf } from '../core/optNum.mjs'
 
 
 //—— 輪內續跑與加派(2026-12-11 起;2026-12-12 自 explore.mjs 抽出;cfg.resume === true 才啟用;未設 ⇒ explore 不經此檔之任何寫入, 行為逐字同改前)——
@@ -83,8 +83,8 @@ let livenessOf = () => {
 let claimLiveOf = (selfActive) => { let alive = livenessOf(); return (pid, claim) => alive(pid, get(claim, 'at', null), selfActive) }
 let hbLiveOf = (rsi, fd) => {
     //心跳停滯上限決定何時接手 / 結案他方之輪(回收):null / 未給 = 預設;給了而無效 ⇒ 拋錯(REC-25;'' 原使一切心跳判為停滯、第二個行程重跑同一輪)
-    let gc = strictObjOr(get(rsi.cfg, 'generation', null), {}, 'cfg.generation') //節本身非一般物件亦拒(照讀讀不到鍵而改用預設)
-    let staleMs = strictNumOr(get(gc, 'heartbeatStaleMs', null), HEARTBEAT_STALE_MS, 'cfg.generation.heartbeatStaleMs', { gt: 0 })
+    let rd = readerOf(get(rsi.cfg, 'generation', null), 'cfg.generation') //節本身非一般物件亦拒(照讀讀不到鍵而改用預設)
+    let staleMs = rd.strictNum('heartbeatStaleMs', HEARTBEAT_STALE_MS, { gt: 0 }, 'a positive number')
     let hb = readHeartbeat(fd)
     if (!hb || !livenessOf()(hb.pid, hb.beatAt, activeRounds.has(keyOfFd(fd)))) { return false }
     let at = Date.parse(hb.beatAt || '')

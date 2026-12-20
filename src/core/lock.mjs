@@ -1,7 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import { pidAlive, ownerOfLine, readOwner, newToken, ownerLine, ownedBy, waitNote } from './proc.mjs'
-import { numOr, strictNumOr, strictObjOr, strictPathOr, strictChildPath } from './optNum.mjs'
+import { numOr, readerOf, strictPathOr, strictChildPath } from './optNum.mjs'
 
 
 //跨程序寫入鎖(mkdir 原子性;同機多 session / 多程序皆可用)
@@ -308,7 +308,8 @@ let releaseLock = (fd, token, name) => {
  */
 export let withLock = (fn, opt = {}) => {
     //opt 含 staleMs(決定何時回收鎖)⇒ 給了而非一般物件即拒(先於任何建夾與回收);null / 未給 = 未給(缺 dir)
-    let { dir, name = 'tree', timeoutMs = 120000, staleMs = 300000, waitLogMs = 10000 } = strictObjOr(opt, {}, 'opt')
+    let rd = readerOf(opt, 'opt')
+    let { dir, name = 'tree', timeoutMs = 120000, waitLogMs = 10000 } = opt ?? {}
     if (!dir) { throw new Error('withLock: 缺 dir') }
     //dir 與 name 決定鎖夾之建立與刪除位置:給了而無效即拒, 先於建夾(name 之 null / 未給 = 預設)
     dir = strictPathOr(dir, null, 'opt.dir')
@@ -318,7 +319,7 @@ export let withLock = (fn, opt = {}) => {
     //無效之時限退回預設:timeoutMs null / 負值原立即逾時;waitLogMs 0 / null 原逐次洗版
     //staleMs 決定何時回收鎖(刪除時機)⇒ 給了而無效即拒(先於建夾與回收);0 / 負值原會把存活持有者判死而奪鎖;null = 預設
     timeoutMs = numOr(timeoutMs, 120000, { use: 'nonnegative' })
-    staleMs = strictNumOr(staleMs, 300000, 'opt.staleMs', { gt: 0 })
+    let staleMs = rd.strictNum('staleMs', 300000, { gt: 0 }, 'a positive number')
     waitLogMs = numOr(waitLogMs, 10000, { gt: 0 })
     fs.mkdirSync(dir, { recursive: true })
     let token = newToken()

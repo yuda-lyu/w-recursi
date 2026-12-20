@@ -208,3 +208,12 @@ main 指 `dist/w-recursi.umd.js`(CJS / UMD)時,`"type": "module"` 會使 `.js` �
 - **判準**:「單一檔名片段」(無 `/`、`\`、非 `..`)為主,「組出之路徑仍在夾內」為雙保險;後者在前者成立時到不了,變異時要用成對拿掉證明它是備援而非死碼。
 - **判定用既有函式**:動手寫判定前先在 `node_modules/wsemi/src/` 找同名者(本次先自寫了 `isFileName`,跑變異時才發現 wsemi 已有,改用並作廢該輪變異結果)。
 - **重現要實測過期回收**:只看 `path.join` 之結果會低估;以暫存夾內之「外側」夾放資料、等超過寬限後呼叫,外側夾整個消失才是實情。
+
+### §35 實體位置之判定遇懸空連結:「最近之既存上層」會把連結當成不存在(2026-12-20,第 1397 項)
+
+- **形狀**:自寫「沿路徑往上找第一個 `realpathSync` 成功者,再接回其餘段」時,懸空之 junction / 符號連結(連結在、目標不在)之 `realpath` 得 `ENOENT`,被當成「不存在之段」原樣接回 ⇒ 判在根內;寫入卻經連結建立於根外。判「項目是否存在」要用 `lstat`(不跟進),存在而 `realpath` 失敗 = 無從判定。
+- **處置**:改用 wsemi `isPathInside` 之 `real: true`(無從判定即拋),**守門端把拋錯當「不在內」**(寫域守門拒寫、`--out` 拒收),不以字面判定之結果放行。這是行為改變(權限錯誤亦由放行改拒),列入 README〈Breaking changes〉。
+- **測試夾具**:懸空 junction 不需特權(建 junction 後刪目標);懸空**檔案**符號連結在本機建不出(EPERM),以替身(`realpathSync.native` 拋 `ENOENT`、`lstatSync` 對該路徑回一般檔之 stat)釘住,能建時走真實連結。子行程(CLI)以 `--import` 預載替身。
+- **替身要跟著實作之系統呼叫走**:`real` 模式除 `realpath` 外另以 `lstatSync` / `statSync` 沿上層比對身分;只換 `realpathSync.native` 之 UNC 替身會讓真的網路存取發生(逾時或假結果)。
+- **getOptReader 改寫自寫讀取器**:訊息逐字可照舊(`ropt.name` + `strict` 之 `desc`);節本身非物件之訊息由 `strict` 於讀任何鍵前拋出(`core/optNum.readerOf`)。行為差在只讀自有屬性、存取器拋錯改報固定訊息、`-0` → `0`;改寫時以這三項列案,不只比對既有訊息。
+- **變異檢查分檔配測試要配到覆蓋該行者**:依原始檔分輪而只配「同名」測試檔時,本輪首跑 77 列存活中有 20 列由未選入之既有案擊殺(`unit-resume`、`unit-resumeFix`、`unit-numInput`、`unit-package`),`--rerun` 擴大測試檔即轉被殺。分組時以 Grep 搜測試內呼叫改動函式之檔一併選入,可省掉第二輪。

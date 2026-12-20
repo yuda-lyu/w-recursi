@@ -2,15 +2,16 @@ import path from 'path'
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import isPlainObj from 'wsemi/src/isPlainObj.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
 import isFileName from 'wsemi/src/isFileName.mjs'
 
 
 //選配數值設定之取值(規則帳本〈設定鍵之無效值處置〉):檢測之值即使用之值 ——
 //  經 wsemi iseint / isenum(數字或十進位數字字串, 含值域 opt)判為有效 ⇒ 取轉換後之數字;其餘(未給、null、''、NaN、Infinity、true、'0x10'、超出值域)⇒ 預設
-//  例外:決定刪除或回收時機之鍵用 strictNumOr —— 給了而無效即拒(未給 / null 仍取預設;跨套件規格〈輸入參數之檢測機制〉§11)
-//    含該等鍵或刪除對象之選擇鍵之 opt / cfg 節本身用 strictObjOr —— 給了而非一般物件即拒(未給 / null = 未給;同規格 §4 V4 之 K3 例外之鍵)
+//  例外:決定刪除或回收時機之鍵以 readerOf 取得之讀取器之 rd.strictNum 讀 —— 給了而無效即拒(未給 / null 仍取預設;跨套件規格〈輸入參數之檢測機制〉§11)
+//    含該等鍵或刪除對象之選擇鍵之 opt / cfg 節本身經 readerOf 取讀取器 —— 給了而非一般物件即拒(未給 / null = 未給;同規格 §4 V4 之 K3 例外之鍵)
+//    兩者之拋錯與訊息出自 wsemi getOptReader(ropt.name 指定訊息中之名稱, 如 'opt'、'cfg.claims');鍵只讀自有屬性, 讀取拋錯者得該鍵之固定訊息(不帶原錯誤)
 //    決定寫入或刪除位置之路徑鍵用 strictPathOr —— 給了而非「非空且不含 NUL 之字串」即拒(未給 / null = 未給;同規格 §11〈寫入或刪除目標之路徑 opt〉)
 //    組成寫入或刪除路徑之名稱(鎖名、節點 id)用 strictChildPath —— 須為單一檔名片段且落在上層資料夾之內
 //  使用端不得以 `||`(把有效之 0 換掉)或展開預設物件(明示 undefined 會蓋掉預設)代替
@@ -42,57 +43,28 @@ export let intOr = (v, def, opt = {}) => (iseint(v, opt) ? Number(v) : def)
 export let numOr = (v, def, opt = {}) => (isenum(v, opt) ? Number(v) : def)
 
 /**
- * 決定刪除或回收時機之設定(保留天數、逾時回收之毫秒數、心跳失效判定等):未給(undefined / null)⇒ 預設;給了而非有效 ⇒ 拋固定訊息(不回顯給定之值)。
- * 有效者之判定與 numOr 相同;呼叫端須於任何刪除之前呼叫(改用預設會以較短之保留期刪掉使用端想保留之資料)
+ * 取得設定節或 opt 之讀取器(wsemi getOptReader,訊息中之名稱為 name):未給(undefined / null)與一般物件(原型為 Object.prototype 或 null)⇒ 讀取器;
+ * 給了而非一般物件(判型即拋錯者同)⇒ 於讀任何鍵之前拋固定訊息(不回顯給定之值)。非一般物件讀不到其鍵,照讀等於改用預設(會多刪或提早回收);呼叫端須於任何刪除之前呼叫。
+ * 決定刪除或回收時機之鍵以讀取器之 rd.strictNum 讀(給了而無效即拋,未給 = 預設)
  *
  * @param {*} v 輸入值
- * @param {*} def 輸入預設值(v 未給時回傳)
- * @param {String} name 輸入拋錯訊息之名稱(如 'opt.days'、'cfg.claims.staleMs')
- * @param {Object} [opt={}] 輸入 isenum 之選項:{ use:'nonnegative' } 非負、{ gt:0 } 正、未給 = 任意有效數字
- * @returns {*} 回傳數字或預設值
- * @throws {Error} 給了而非有效時拋出
- * @example
- * console.log(strictNumOr('1.5', 2, 'opt.x'), strictNumOr(null, 2, 'opt.x'), strictNumOr(0, 2, 'opt.x', { use: 'nonnegative' }))
- * // => 1.5 2 0
- *
- * try { strictNumOr(-1, 2, 'opt.x', { use: 'nonnegative' }) } catch (e) { console.log(e.message) }
- * // => invalid opt.x: must be a non-negative number
- */
-export let strictNumOr = (v, def, name, opt = {}) => {
-    if (v === undefined || v === null) {
-        return def
-    }
-    if (!isenum(v, opt)) {
-        let kind = opt.use === 'nonnegative' ? 'non-negative' : (opt.gt === 0 ? 'positive' : 'valid')
-        throw new Error(`invalid ${name}: must be a ${kind} number`)
-    }
-    return Number(v)
-}
-
-/**
- * 含決定刪除時機之鍵或刪除對象之選擇鍵之 opt / cfg 節本身:未給(undefined / null)⇒ 預設;給了而非一般物件(原型為 Object.prototype 或 null)⇒ 拋固定訊息(不回顯給定之值)。
- * 非一般物件讀不到其鍵, 照讀等於改用預設(會多刪或提早回收);呼叫端須於任何刪除之前呼叫
- *
- * @param {*} v 輸入值
- * @param {*} def 輸入預設值(v 未給時回傳)
  * @param {String} name 輸入拋錯訊息之名稱(如 'opt'、'cfg.generation')
- * @returns {*} 回傳 v 或預設值
+ * @returns {Function} 回傳 wsemi getOptReader 之讀取器
  * @throws {Error} 給了而非一般物件時拋出
  * @example
- * console.log(JSON.stringify([strictObjOr(null, {}, 'opt'), strictObjOr({ a: 1 }, {}, 'opt')]))
- * // => [{},{"a":1}]
+ * let rd = readerOf({ staleMs: '1.5' }, 'opt')
+ * console.log(rd.strictNum('staleMs', 2, { gt: 0 }, 'a positive number'), readerOf(null, 'opt').strictNum('staleMs', 2, { gt: 0 }, 'a positive number'))
+ * // => 1.5 2
  *
- * try { strictObjOr('r076', {}, 'opt') } catch (e) { console.log(e.message) }
+ * try { readerOf('r076', 'opt') } catch (e) { console.log(e.message) }
  * // => invalid opt: must be a readable object
  */
-export let strictObjOr = (v, def, name) => {
-    if (v === undefined || v === null) {
-        return def
+export let readerOf = (v, name) => {
+    let rd = getOptReader('w-recursi', v, { name })
+    if (rd.opt === 'invalid' || rd.opt === 'unreadable') {
+        rd.strict('', undefined, () => true, 'a readable object') //wsemi 於讀任何鍵之前即拋「invalid <name>: must be a readable object」
     }
-    if (!isPlainObj(v)) {
-        throw new Error(`invalid ${name}: must be a readable object`)
-    }
-    return v
+    return rd
 }
 
 /**
@@ -179,4 +151,4 @@ export let budgetOf = (base, over = null) => {
     return out
 }
 
-export default { intOr, numOr, strictNumOr, strictObjOr, isPathStr, strictPathOr, strictChildPath, budgetOf }
+export default { intOr, numOr, readerOf, isPathStr, strictPathOr, strictChildPath, budgetOf }

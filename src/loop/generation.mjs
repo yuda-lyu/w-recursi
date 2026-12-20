@@ -8,7 +8,7 @@ import size from 'lodash-es/size.js'
 import some from 'lodash-es/some.js'
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
-import { intOr, strictNumOr, strictObjOr } from '../core/optNum.mjs'
+import { intOr, readerOf } from '../core/optNum.mjs'
 import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson } from '../core/jsonl.mjs'
 import { nowIso } from '../core/canonical.mjs'
@@ -202,9 +202,10 @@ export let markerRoundDirOf = (m, paths) => {
  * // => null
  */
 export let markerStale = (m, paths, opt = {}) => {
-    let { alive = pidAlive, now = Date.now(), heartbeatStaleMs = HEARTBEAT_STALE_MS } = strictObjOr(opt, {}, 'opt') //含 heartbeatStaleMs ⇒ opt 非一般物件即拒
+    let rd = readerOf(opt, 'opt') //含 heartbeatStaleMs ⇒ opt 非一般物件即拒
+    let { alive = pidAlive, now = Date.now() } = opt ?? {}
     //心跳停滯上限決定標記何時被接手(回收):null / 未給 = 預設;給了而無效 ⇒ 拋錯(REC-25;'' / NaN 原使 `now - t > 上限` 之比較恆偽或恆真);無標記時亦拒
-    heartbeatStaleMs = strictNumOr(heartbeatStaleMs, HEARTBEAT_STALE_MS, 'opt.heartbeatStaleMs', { gt: 0 })
+    let heartbeatStaleMs = rd.strictNum('heartbeatStaleMs', HEARTBEAT_STALE_MS, { gt: 0 }, 'a positive number')
     if (!m) { return null }
     let fd = markerRoundDirOf(m, paths)
     if (fd && (fs.existsSync(path.join(fd, 'summary.json')) || fs.existsSync(path.join(fd, 'DONE.json')))) { return null }
@@ -362,8 +363,9 @@ export let earlyEmbedOf = (domain, { debt, turning = null, plan = null, streak =
 export let generationCheck = (rsi, fdRound, { debt, turning = null, plan = null, sums = [] } = {}) => {
     let { paths, domain } = rsi
     //cfg.generation 之無效值(REC-25):ttlMs / heartbeatStaleMs 決定標記何時被接手 ⇒ 給了而無效即拋(先於任何寫入);escalateRounds ⇒ 預設
-    let gc = strictObjOr(get(rsi.cfg, 'generation', null), {}, 'cfg.generation')
-    let O = { ttlMs: strictNumOr(gc.ttlMs, 24 * 3600000, 'cfg.generation.ttlMs', { use: 'nonnegative' }), escalateRounds: intOr(gc.escalateRounds, 3, { use: 'count' }), heartbeatStaleMs: strictNumOr(gc.heartbeatStaleMs, HEARTBEAT_STALE_MS, 'cfg.generation.heartbeatStaleMs', { gt: 0 }) }
+    let cfgGen = get(rsi.cfg, 'generation', null)
+    let rd = readerOf(cfgGen, 'cfg.generation')
+    let O = { ttlMs: rd.strictNum('ttlMs', 24 * 3600000, { use: 'nonnegative' }, 'a non-negative number'), escalateRounds: intOr(cfgGen?.escalateRounds, 3, { use: 'count' }), heartbeatStaleMs: rd.strictNum('heartbeatStaleMs', HEARTBEAT_STALE_MS, { gt: 0 }, 'a positive number') }
     if (!(debt.debt > 0)) { return null }
     let armsHint = armsHintOf(rsi)
     return withLock(() => {
@@ -443,7 +445,8 @@ export let clearGenRequest = (rsi, opt = null) => {
     let { paths } = rsi
     //刪除對象之選擇 ⇒ 非一般物件、含未知之鍵即拒, 先於取鎖(可回收殘鎖)與任何刪除;只有 opt 整個未給才是「清除任何標記」
     let all = opt === undefined || opt === null
-    let o = strictObjOr(opt, {}, 'opt')
+    readerOf(opt, 'opt')
+    let o = opt ?? {}
     if (Object.keys(o).some((k) => k !== 'round' && k !== 'seen')) {
         throw new Error('invalid opt: unknown key (allowed: round, seen)')
     }

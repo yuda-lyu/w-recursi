@@ -17,7 +17,7 @@ import { withLock } from './core/lock.mjs'
 import { acquireSlots, tryAcquireSlots, releaseSlots, slotsInUse, slotsStatus, reclaimDeadSlots, slotAuxOf, pidAlive } from './core/slots.mjs'
 import { HOOK_FAIL_HEAD, hookFailureOf } from './core/hookResult.mjs'
 import { assertWriteRoot, writeRootsOf } from './core/writeRoot.mjs'
-import { budgetOf, strictNumOr, strictObjOr, strictPathOr } from './core/optNum.mjs'
+import { budgetOf, readerOf, strictPathOr } from './core/optNum.mjs'
 import { makeStore, STATUS, OCCUPIED, FRONTIER_BLOCKED } from './tree/store.mjs'
 import { makeView, checkPolicySource, omitMask, policyViewOfNode } from './tree/view.mjs'
 import { makeNode, rescore } from './tree/node.mjs'
@@ -79,7 +79,14 @@ export const CFG_KEYS = ['root', 'domain', 'budget', 'claims', 'dream', 'policyD
 let warnedUnknown = new Set()
 let warnOnce = (key, msg) => { if (!warnedUnknown.has(key)) { warnedUnknown.add(key); console.warn(msg) } }
 //決定刪除或回收時機之 cfg 鍵(跨套件規格〈輸入參數之檢測機制〉§11):給了而無效 ⇒ fatal(組裝期即拒, 先於任何輪夾之建立與任何刪除);未給 / null = 預設;值域與各使用點同
-const DELETE_TIMING_CFG = [['claims.staleMs', { use: 'nonnegative' }], ['generation.ttlMs', { use: 'nonnegative' }], ['generation.heartbeatStaleMs', { gt: 0 }], ['policyDev.ttlMs', { use: 'nonnegative' }], ['runner.reclaimDays', {}]]
+//  列 = [節, 鍵, 值域, 訊息中之說明](節與鍵分列:讀取器以節為單位)
+const DELETE_TIMING_CFG = [
+    ['claims', 'staleMs', { use: 'nonnegative' }, 'a non-negative number'],
+    ['generation', 'ttlMs', { use: 'nonnegative' }, 'a non-negative number'],
+    ['generation', 'heartbeatStaleMs', { gt: 0 }, 'a positive number'],
+    ['policyDev', 'ttlMs', { use: 'nonnegative' }, 'a non-negative number'],
+    ['runner', 'reclaimDays', {}, 'a valid number'],
+]
 //含上列鍵之節:本身給了而非一般物件 ⇒ fatal(讀不到鍵會改用預設;該節之鍵不再逐一檢);未給 / null = 未給
 const DELETE_TIMING_SECTIONS = ['claims', 'generation', 'policyDev', 'runner']
 //決定寫入或刪除位置之 cfg 路徑鍵(同規格 §11〈寫入或刪除目標之路徑 opt〉):給了而非「非空且不含 NUL 之字串」⇒ fatal(組裝期即拒, 先於任何寫入);未給 / null = 預設
@@ -109,29 +116,29 @@ export let checkCfg = (cfg = {}) => {
     for (let e of checkArmsCfg(cfg.arms).errors) { notes.push({ key: 'cfg.arms', msg: `createRsi: ${e}`, fatal: true }) }
     //治理之 cfg 形(2026-11-14):未知鍵 / 型別不符 ⇒ fatal
     for (let e of checkGovernanceCfg(cfg.governance).errors) { notes.push({ key: 'cfg.governance', msg: `createRsi: ${e}`, fatal: true }) }
-    let badSec = new Set()
+    //各節之讀取器(節本身非一般物件者沒有讀取器:其鍵不再逐一檢)
+    let readers = {}
     for (let sec of DELETE_TIMING_SECTIONS) {
         try {
-            strictObjOr(get(cfg, sec), {}, `cfg.${sec}`)
+            readers[sec] = readerOf(get(cfg, sec), `cfg.${sec}`)
         }
         catch (e) {
-            badSec.add(sec)
             notes.push({ key: `cfg.${sec}`, msg: `createRsi: ${e.message}`, fatal: true })
         }
     }
-    for (let [key, rule] of DELETE_TIMING_CFG) {
-        if (badSec.has(key.split('.')[0])) {
+    for (let [sec, key, spec, desc] of DELETE_TIMING_CFG) {
+        if (!readers[sec]) {
             continue
         }
         try {
-            strictNumOr(get(cfg, key), null, `cfg.${key}`, rule)
+            readers[sec].strictNum(key, null, spec, desc)
         }
         catch (e) {
-            notes.push({ key: `cfg.${key}`, msg: `createRsi: ${e.message}`, fatal: true })
+            notes.push({ key: `cfg.${sec}.${key}`, msg: `createRsi: ${e.message}`, fatal: true })
         }
     }
     for (let key of PATH_CFG) {
-        if (key.includes('.') && badSec.has(key.split('.')[0])) {
+        if (key.includes('.') && !readers[key.split('.')[0]]) {
             continue
         }
         try {
@@ -316,7 +323,9 @@ export let createRsi = (cfg = {}) => {
     rsi.loadPolicy = async () => { let p = await loadPolicyFile(paths.current, domain.forbidden || []); if (p.error) { throw new Error(`current.mjs ${p.error}`) } return p }
     rsi.runnerOpt = () => {
         let ev = domain.evaluator || {}
-        let rc = strictObjOr(get(cfg, 'runner', null), {}, 'cfg.runner') //含 reclaimDays / keepDir(刪除)⇒ 組裝後改成非一般物件亦拒
+        let cfgRunner = get(cfg, 'runner', null)
+        readerOf(cfgRunner, 'cfg.runner') //含 reclaimDays / keepDir(刪除)⇒ 組裝後改成非一般物件亦拒
+        let rc = cfgRunner ?? {}
         return {
             mode: ev.mode || (ev.module ? 'spawn' : 'inProcess'), evaluatorModule: ev.module || null, evaluate: ev.evaluate || null, createContext: ev.createContext || null,
             ctxOpt: ev.ctxOpt || {}, protocol: ev.protocol || {}, meta: ev.meta || null, costOf: ev.costOf || null, tmpDir: paths.tmp, cwd: ev.cwd || process.cwd(), env: ev.env || null,
