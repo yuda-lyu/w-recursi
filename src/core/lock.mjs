@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import delay from 'wsemi/src/delay.mjs'
 import { pidAlive, ownerOfLine, readOwner, newToken, ownerLine, ownedBy, waitNote } from './proc.mjs'
 import { numOr, readerOf, strictPathOr, strictChildPath } from './optNum.mjs'
 
@@ -23,17 +24,17 @@ import { numOr, readerOf, strictPathOr, strictChildPath } from './optNum.mjs'
 //  - 建鎖夾回 EPERM / EACCES / EBUSY(Windows:同名夾正被他程序刪除;2026-11-14)⇒ 視同被占用而等候, 逾 timeoutMs 拋錯並附錯誤碼(原即時拋出 ⇒ 高負載下併行之寫者偶發失敗)
 //  - 同步阻塞(Atomics.wait), 只包「讀 → 改 → 整檔重寫」這類短臨界區
 /**
- * 同步睡眠(Atomics.wait;會阻塞事件迴圈,僅用於短暫之鎖與槽輪詢)
+ * 同步睡眠(wsemi delay 之同步模式;會阻塞事件迴圈,僅用於短暫之鎖與槽輪詢)
  *
  * @param {Number} ms 輸入毫秒
- * @returns {String} 回傳 Atomics.wait 之結果("ok"、"timed-out")
+ * @returns {undefined} 無回傳
  * @example
  * let t0 = Date.now()
  * sleepMs(30)
  * console.log(Date.now() - t0 >= 25)
  * // => true
  */
-export let sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+export let sleepMs = (ms) => delay(ms, { useSync: true })
 
 //建鎖夾之暫時性失敗(Windows:同名夾刪除待決)⇒ 視同鎖被占用
 let BUSY_CODES = ['EPERM', 'EACCES', 'EBUSY']

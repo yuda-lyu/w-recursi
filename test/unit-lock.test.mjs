@@ -2,7 +2,7 @@ import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
 import { spawn } from 'child_process'
-import { withLock } from '../src/core/lock.mjs'
+import { withLock, sleepMs } from '../src/core/lock.mjs'
 import { makeTmp, FD_TEST } from './tools/tmpdir.mjs'
 import { spawnWatch } from './tools/childEvents.mjs'
 
@@ -18,6 +18,18 @@ describe('core/lock:跨程序寫入鎖', function () {
     let t
     before(() => { t = makeTmp('lock') })
     after(() => { t.cleanup() })
+
+    it('sleepMs 為同步等待:返回前確實等滿、不回傳 Promise,期間先排程之計時器不觸發', function () {
+        let fired = false
+        let tm = setTimeout(() => { fired = true }, 1)
+        let t0 = Date.now()
+        let r = sleepMs(40)
+        let ms = Date.now() - t0
+        clearTimeout(tm)
+        assert.strictEqual(r, undefined)
+        assert.ok(ms >= 38, `只等了 ${ms} 毫秒`)
+        assert.strictEqual(fired, false)
+    })
 
     it('5 程序 × 40 次鎖內「讀 → +1 → 寫」= 200(無遺失)', async function () {
         this.timeout(120000)

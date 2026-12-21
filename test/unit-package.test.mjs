@@ -7,7 +7,7 @@
 //   node 內建模組一律無 node: 前綴,且與 toolg/gDistRollup.mjs 之 external / globals 清單一致
 //   (wsemi 之引用限 getTrace〔觀察回調〕、iseint〔整數設定鍵與命令列 int 之判定〕、isPathInside〔cli --out 守門、寫域守門與 job tag 之路徑內判定〕、isFileName〔鎖名與節點 id 之單一檔名片段判定(core/optNum.strictChildPath)〕、
 //    isPidAlive〔行程存活判定〕、isenum〔數值設定鍵之有效數字判定〕、getOptReader〔決定刪除時機之鍵與其所屬 opt / cfg 節之嚴格讀取(core/optNum.readerOf)〕、isPlainObj〔--args-file 內容之一般物件判定〕、isestr、isstr、isfun、
-//    fsDeleteFolderSafe〔工作夾刪除〕、genID 與 execProcessListSync 等單一實作;排程第 951 項)
+//    fsDeleteFolderSafe〔工作夾刪除〕、genID 與 execProcessList 等單一實作;排程第 951 項)
 // ③ npm 打包清單(npm pack --dry-run):含 sgud/ 四份索引、test/tools/ 全部檔、聚合入口、README、LICENSE、package.json;不含 CLAUDE*.md、tmp、test/_tmp、node_modules
 // ④ 範例 g.mjs 離線可直接執行(不連網),輸出與檔末 // => 逐行相符,README 之 Example 含 g.mjs 全文
 // ⑤ JSDoc:src/ 每個匯出皆有 JSDoc;函式另有 @param(有參數者)、@returns(class 除外)、@example;全部 @example 實跑,輸出與 // => 逐行相符
@@ -144,7 +144,7 @@ describe('unit-package', function() {
     })
 
     describe('② 依賴對帳與按需引入', () => {
-        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 execProcessListSync、fsDeleteFolderSafe、genID、getOptReader、getTrace、isestr、iseint、isfun、isPathInside、isFileName、isPidAlive、isenum、isPlainObj、isstr);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
+        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 delay、execProcessList、fsDeleteFolderSafe、genID、getOptReader、getTrace、isestr、iseint、isfun、isPathInside、isFileName、isPidAlive、isenum、isPlainObj、isstr);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
             let bare = bareOf(srcFiles())
             let pkgs = new Set([...bare.keys()].filter((s) => !isBuiltin(s)).map(pkgNameOf))
             //2026-11-14:wsemi 只用觀察回調之單一實作 wsemi/src/getTrace.mjs(計時器相關函數之制式;core/jsonl 之 writeFileAtomic)
@@ -152,11 +152,12 @@ describe('unit-package', function() {
             //cli 之 --out 守門與 core/writeRoot 寫域守門之路徑內判定用 wsemi 共用函數 isPathInside(REC-22),不自寫前綴比對
             //2026-12-07(排程第 951 項):行程存活判定用 wsemi isPidAlive、數值與時限輸入之有效數字判定用 isenum、--args-file 內容之一般物件判定用 isPlainObj(規格 O1),不自寫等價判定;REC-23
             //2026-12-12(輪內續跑;REC-24):續跑之 job tag 與加派請求之檔名亂碼用 wsemi genID(不自寫 Math.random 之亂碼;genIDSeq 另帶 uuid 依賴, 不用);
-            //  認領 / 心跳之 pid 重用判定(F6)以 wsemi execProcessListSync 取 pid 之現行程序啟動時刻(不引用 os ⇒ 內建模組清單不變)
+            //  認領 / 心跳之 pid 重用判定(F6)以 wsemi execProcessList(useSync)取 pid 之現行程序啟動時刻(不引用 os ⇒ 內建模組清單不變)
             //rs1364:刪夾收斂為 wsemi fsDeleteFolderSafe(不自寫重試刪除);非空字串判定用 isestr
             //2026-12-20:組成寫入 / 刪除路徑之名稱須為單一檔名片段, 用 wsemi isFileName(不自寫分隔字元判定)
             //2026-12-20:決定刪除時機之鍵之嚴格讀取改用 wsemi getOptReader(ropt.name);typeof 之字串 / 函數判斷改用 isstr / isfun
-            let WSEMI = ['execProcessListSync', 'fsDeleteFolderSafe', 'genID', 'getOptReader', 'getTrace', 'iseint', 'isenum', 'isestr', 'isFileName', 'isfun', 'isPathInside', 'isPidAlive', 'isPlainObj', 'isstr']
+            //2026-12-21:同步等待改用 delay 之 useSync(不自寫 Atomics.wait)
+            let WSEMI = ['delay', 'execProcessList', 'fsDeleteFolderSafe', 'genID', 'getOptReader', 'getTrace', 'iseint', 'isenum', 'isestr', 'isFileName', 'isfun', 'isPathInside', 'isPidAlive', 'isPlainObj', 'isstr']
             assert.deepStrictEqual([...pkgs].sort(), ['lodash-es', 'wsemi'], `src/ 只應引用 lodash-es 與 wsemi(${WSEMI.join('、')})`)
             assert.deepStrictEqual([...bare.keys()].filter((s) => pkgNameOf(s) === 'wsemi').sort(), WSEMI.map((f) => `wsemi/src/${f}.mjs`).sort(), `wsemi 只引用 ${WSEMI.join('、')}`)
             for (let f of WSEMI) { assert.doesNotThrow(() => import.meta.resolve(`wsemi/src/${f}.mjs`), f) }
