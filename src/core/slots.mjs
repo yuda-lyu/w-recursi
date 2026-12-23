@@ -4,7 +4,8 @@ import { fileURLToPath } from 'url'
 import { sleepMs } from './lock.mjs'
 import { pidAlive, readOwner, newToken, ownerLine, ownedBy, waitNote } from './proc.mjs'
 import { parseCli } from './cli.mjs'
-import { intOr, numOr } from './optNum.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 
 
 //全域 worker 槽位(跨 session 之計數信號量;目錄 rename 之原子性):多個 agent 同時派 worker 時, 總子程序數 ≤ max
@@ -61,7 +62,7 @@ export let maxOfDir = (dir, dflt = 8) => {
     try { rec = Number(fs.readFileSync(path.join(dir, FN_MAX), 'utf8').trim()) } catch (e) {}
     let hi = 0
     try { for (let f of fs.readdirSync(dir)) { let m = f.match(/^s(\d+)$/); if (m) { hi = Math.max(hi, Number(m[1]) + 1) } } } catch (e) {}
-    return Math.max(Number.isFinite(rec) && rec > 0 ? rec : intOr(dflt, 8, { min: 1 }), hi)
+    return Math.max(Number.isFinite(rec) && rec > 0 ? rec : (iseint(dflt, { min: 1 }) ? Number(dflt) : 8), hi)
 }
 //判死(附判死時所讀之 owner, 供回收之核對):owner 有效 ⇒ 持有者不存活;owner 空檔 / 半寫 / 無(舊形)⇒ 夾之 mtime 逾 2 秒寬限(2026-09-25 修雙持有競態)
 let judge = (fd) => {
@@ -181,11 +182,13 @@ let holdersNote = (dir, max) => slotsStatus(dir, { max }).map((s) => `${s.slot}:
  * // => 0
  * fs.rmSync(dir, { recursive: true, force: true })
  */
-export let acquireSlots = (dir, { want = 1, max = 8, minWant = 1, timeoutMs = 3600000, waitLogMs = 60000 } = {}) => {
+export let acquireSlots = (dir, opt = {}) => {
+    let { want = 1, max = 8 } = opt ?? {}
     checkCounts(want, max)
-    minWant = intOr(minWant, 1, { min: 1 })
-    timeoutMs = numOr(timeoutMs, 3600000, { use: 'nonnegative' })
-    waitLogMs = numOr(waitLogMs, 60000, { gt: 0 })
+    let rd = getOptReader('w-recursi', opt)
+    let minWant = rd.int('minWant', 1, { min: 1 }, 'a positive integer')
+    let timeoutMs = rd.num('timeoutMs', 3600000, { use: 'nonnegative' }, 'a non-negative number')
+    let waitLogMs = rd.num('waitLogMs', 60000, { gt: 0 }, 'a positive number')
     fs.mkdirSync(dir, { recursive: true })
     recordMax(dir, max)
     sweepAux(dir)
@@ -221,7 +224,8 @@ export let acquireSlots = (dir, { want = 1, max = 8, minWant = 1, timeoutMs = 36
  * releaseSlots(a)
  * fs.rmSync(dir, { recursive: true, force: true })
  */
-export let tryAcquireSlots = (dir, { want = 1, max = 8 } = {}) => {
+export let tryAcquireSlots = (dir, opt = {}) => {
+    let { want = 1, max = 8 } = opt ?? {}
     checkCounts(want, max)
     fs.mkdirSync(dir, { recursive: true })
     recordMax(dir, max)
@@ -274,8 +278,8 @@ export let releaseSlots = (handles) => {
  * // => 0
  * fs.rmSync(dir, { recursive: true, force: true })
  */
-export let slotsInUse = (dir, { max = 8 } = {}) => {
-    max = intOr(max, 8, { use: 'count' })
+export let slotsInUse = (dir, opt = {}) => {
+    let max = getOptReader('w-recursi', opt).int('max', 8, { use: 'count' }, 'a non-negative integer')
     if (!fs.existsSync(dir)) { return 0 }
     let n = 0
     for (let i = 0; i < max; i++) { let fd = path.join(dir, `s${i}`); if (fs.existsSync(fd) && !isDead(fd)) { n++ } }
@@ -301,9 +305,10 @@ export let slotsInUse = (dir, { max = 8 } = {}) => {
  * releaseSlots(hs)
  * fs.rmSync(dir, { recursive: true, force: true })
  */
-export let slotsStatus = (dir, { max = 8, staleMs = 6 * 3600000 } = {}) => {
-    max = intOr(max, 8, { use: 'count' })
-    staleMs = numOr(staleMs, 6 * 3600000, { use: 'nonnegative' })
+export let slotsStatus = (dir, opt = {}) => {
+    let rd = getOptReader('w-recursi', opt)
+    let max = rd.int('max', 8, { use: 'count' }, 'a non-negative integer')
+    let staleMs = rd.num('staleMs', 6 * 3600000, { use: 'nonnegative' }, 'a non-negative number')
     let out = []
     if (!fs.existsSync(dir)) { return out }
     for (let i = 0; i < max; i++) {
@@ -336,8 +341,8 @@ export let slotsStatus = (dir, { max = 8, staleMs = 6 * 3600000 } = {}) => {
  * // => 1 false
  * fs.rmSync(dir, { recursive: true, force: true })
  */
-export let reclaimDeadSlots = (dir, { max = 8 } = {}) => {
-    max = intOr(max, 8, { use: 'count' })
+export let reclaimDeadSlots = (dir, opt = {}) => {
+    let max = getOptReader('w-recursi', opt).int('max', 8, { use: 'count' }, 'a non-negative integer')
     if (!fs.existsSync(dir)) { return 0 }
     sweepAux(dir)
     let n = 0

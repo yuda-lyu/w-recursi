@@ -129,7 +129,7 @@ describe('core/jsonl:原子寫檔(2026-09-24;某次實測重現之鎖外讀競�
                 assert.deepEqual([inj.n(), atomicStats.retries - r0.retries, atomicStats.giveUps - r0.giveUps], [2, 2, 0], `variant ${i}`)
             }
             //紀錄器收到之事件:2 次暫時性失敗(碼依注入之序)後改名成功;事件凍結、type 外無名為 type 之欄
-            assert.deepEqual(recorded.map((e) => [e.type, e.attempt || e.attempts, e.code || null]), [['retry', 1, 'EPERM'], ['retry', 2, 'EACCES'], ['renamed', 3, null]])
+            assert.deepStrictEqual(recorded.map((e) => [e.type, e.attempt || e.attempts, e.code || null]), [['retry', 1, 'EPERM'], ['retry', 2, 'EACCES'], ['renamed', 3, null]])
             assert.ok(recorded.every((e) => Object.isFrozen(e)) && recorded.filter((e) => e.type === 'retry').every((e) => Number.isInteger(e.waitMs) && e.waitMs >= 1))
             await new Promise((r) => setImmediate(r))
             assert.deepEqual(unhandled, [], '回調之 rejection 不成為未處理之 rejection')

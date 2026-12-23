@@ -15,7 +15,7 @@ import { acquireSlots, tryAcquireSlots, releaseSlots } from '../core/slots.mjs'
 import { sha, canonicalJson } from '../core/canonical.mjs'
 import { withLock } from '../core/lock.mjs'
 import { pidAlive } from '../core/proc.mjs'
-import { intOr, numOr, readerOf, isPathStr, strictPathOr } from '../core/optNum.mjs'
+import { readerOf, isPathStr, strictPathOr } from '../core/optNum.mjs'
 
 
 const WORKER = path.join(path.dirname(fileURLToPath(import.meta.url)), 'worker.mjs')
@@ -152,7 +152,7 @@ let isTransient = (e) => { try { return !!e && e.transient === true } catch (err
  * 平行評估:mode "spawn"(每 worker 一個 node 子程序,總數受全域槽位限制;待辦 job 依 costOf 由大到小寫成單一佇列,worker 以 mkdir 原子認領下一個;起跑槽位不足者運行中補槽加開;同 tag 續跑只重算未完成者)或 "inProcess"(同程序 promise pool,測試與輕量評估器用)。keepDir 為 false 時由回傳之 commit() 於結果持久化後才刪工作夾
  *
  * @param {Array} jobs 輸入 [{ id, spec, protocol? }]
- * @param {Object} [opt={}] 輸入(null / 未給 = 全部預設;給了而非一般物件 ⇒ reject) { mode, workers:Number(4), tag, tmpDir, evaluatorModule(spawn 必填), evaluate/createContext/ctxOpt/ctx/meta(inProcess;未給 createContext 時取 ctx), protocol, costOf, slots:{ dir, max:Number(8), timeoutMs:Number(3600000), staleMs }, expandMs:Number(5000), keepDir:Boolean(預設 true), logDir, reclaimDays:Number(7;null / 未給 = 7,給了而非有效數字 ⇒ reject), retryFailed:Boolean(false), cwd, env, onResult(row, job)(inProcess;每個 job 完成即呼叫), shouldStop()(inProcess;取下一個 job 前呼叫, 真值 ⇒ 不再取新 job), pullJobs()(inProcess;取下一個 job 前呼叫, 回 job 陣列 ⇒ 加派;給了則 worker 數取 workers), pullMs:Number(2000;inProcess 且給 pullJobs 時佇列空之再問間隔,須為大於 0 且不超過 2147483647 之有效數字,否則用 2000;任一 job 結束即提前再問), onTrace(e)(觀察回調;事件 idleStart / idleWake / idleTimeout〔inProcess〕與 spawn〔spawn 模式〕) }。workers / slots.max 為正整數、expandMs 為大於 0 之計時值、slots.timeoutMs 為大於 0 之數,無效值退回預設
+ * @param {Object} [opt={}] 輸入(null / 未給 = 全部預設;給了而非一般物件 ⇒ reject) { mode, workers:Number(4), tag, tmpDir, evaluatorModule(spawn 必填), evaluate/createContext/ctxOpt/ctx/meta(inProcess;未給 createContext 時取 ctx), protocol, costOf, slots:{ dir, max:Number(8), timeoutMs:Number(3600000) }, expandMs:Number(5000), keepDir:Boolean(預設 true), logDir, reclaimDays:Number(7;null / 未給 = 7,給了而非有效數字 ⇒ reject), retryFailed:Boolean(false), cwd, env, onResult(row, job)(inProcess;每個 job 完成即呼叫), shouldStop()(inProcess;取下一個 job 前呼叫, 真值 ⇒ 不再取新 job), pullJobs()(inProcess;取下一個 job 前呼叫, 回 job 陣列 ⇒ 加派;給了則 worker 數取 workers), pullMs:Number(2000;inProcess 且給 pullJobs 時佇列空之再問間隔,須為大於 0 且不超過 2147483647 之有效數字,否則用 2000;任一 job 結束即提前再問), onTrace(e)(觀察回調;事件 idleStart / idleWake / idleTimeout〔inProcess〕與 spawn〔spawn 模式〕) }。workers / slots.max 為正整數、expandMs 為大於 0 之計時值、slots.timeoutMs 為大於 0 之數,無效值退回預設
  * @param {String} [opt.tag] 輸入工作夾名(spawn);給了須指向 jobs 夾之下層,否則拋錯
  * @param {String} [opt.tmpDir] 輸入工作夾之上層(jobs 夾 = <tmpDir>/jobs);null / 未給 = <cwd>/tmp,給了須為非空字串(不含 NUL)
  * @param {String} [opt.logDir] 輸入刪夾前歸檔 worker 日誌之資料夾;null / 未給 = 不歸檔,給了須為非空字串(不含 NUL)
@@ -169,16 +169,17 @@ export let runJobs = async (jobs, opt = {}) => {
     readerOf(opt, 'opt')
     let O = { mode: 'spawn', ...opt }
     //決定刪除時機之鍵:給了而無效即拒, 先於任何寫入與刪除(0 與負數 = 不回收, 為文件所載之關閉方式, 故不設下界)
-    let reclaimDays = readerOf(O, 'opt').strictNum('reclaimDays', 7, {}, 'a valid number')
+    let rd = readerOf(O, 'opt')
+    let reclaimDays = rd.strictNum('reclaimDays', 7, {}, 'a valid number')
     //決定寫入與刪除位置之路徑鍵:給了而無效即拒, 先於任何寫入與刪除(與 mode、有無 job 無關;null / 未給 = 預設)
     strictPathOr(O.tmpDir, null, 'opt.tmpDir')
     strictPathOr(O.logDir, null, 'opt.logDir')
-    readerOf(O.slots, 'opt.slots')
+    let rdSlots = readerOf(O.slots, 'opt.slots')
     if (O.slots && !isPathStr(O.slots.dir)) {
         throw new Error('invalid opt.slots.dir: must be a non-empty string')
     }
-    O.workers = intOr(O.workers, 4, { min: 1 })
-    O.expandMs = numOr(O.expandMs, 5000, { use: 'timer', gt: 0 })
+    O.workers = rd.int('workers', 4, { min: 1 }, 'a positive integer')
+    O.expandMs = rd.num('expandMs', 5000, { use: 'timer', gt: 0 }, 'a positive timer value')
     if (O.tag === undefined) { O.tag = `run_${Date.now()}_${process.pid}` }
     let trace = getTrace(O)
     if (!jobs.length) { return { results: new Map(), exits: [], nWorkers: 0, commit: () => ({ removed: false, why: '無 job' }) } }
@@ -268,8 +269,8 @@ export let runJobs = async (jobs, opt = {}) => {
             fs.writeFileSync(fpQueue, JSON.stringify(sorted.map((j) => ({ ...j, key: keyById.get(j.id) }))))
             fs.mkdirSync(fdClaims, { recursive: true })
             let want = Math.max(1, Math.min(O.workers, sorted.length))
-            let slotOpt = O.slots ? { max: intOr(O.slots.max, 8, { min: 1 }), staleMs: O.slots.staleMs || 6 * 3600000 } : null
-            let first = O.slots ? acquireSlots(O.slots.dir, { want, ...slotOpt, timeoutMs: numOr(O.slots.timeoutMs, 3600000, { gt: 0 }) }) : range(want).map(() => null)
+            let slotOpt = O.slots ? { max: rdSlots.int('max', 8, { min: 1 }, 'a positive integer') } : null
+            let first = O.slots ? acquireSlots(O.slots.dir, { want, ...slotOpt, timeoutMs: rdSlots.num('timeoutMs', 3600000, { gt: 0 }, 'a positive number') }) : range(want).map(() => null)
             let procs = [], live = 0, held = []
             let spawnWorker = (handle) => {
                 let i = spawned++

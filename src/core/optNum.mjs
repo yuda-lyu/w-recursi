@@ -1,6 +1,5 @@
 import path from 'path'
 import iseint from 'wsemi/src/iseint.mjs'
-import isenum from 'wsemi/src/isenum.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
@@ -8,39 +7,16 @@ import isFileName from 'wsemi/src/isFileName.mjs'
 
 
 //選配數值設定之取值(規則帳本〈設定鍵之無效值處置〉):檢測之值即使用之值 ——
-//  經 wsemi iseint / isenum(數字或十進位數字字串, 含值域 opt)判為有效 ⇒ 取轉換後之數字;其餘(未給、null、''、NaN、Infinity、true、'0x10'、超出值域)⇒ 預設
+//  自設定物件讀鍵以 wsemi getOptReader 之讀取器:整數 rd.int(鍵, 預設, iseint 之選項, 說明)、非整數 rd.num(鍵, 預設, isenum 之選項, 說明)
+//    有效(數字或十進位數字字串, 含值域)⇒ 轉換後之數字(-0 為 0);其餘(未給、null、''、NaN、Infinity、true、'0x10'、超出值域、讀取拋錯)⇒ 預設
+//    鍵只讀自有屬性;使用端給之物件非一般物件(陣列、函數、類別實例等)⇒ 各鍵視為未給;物件帶 debug: true 者, 無效之鍵另警告一次(wsemi getOptReader 之行為)
+//    不是設定鍵之純量(函數之位置參數、預算鍵之逐鍵併合)就地以 iseint 判定並取 Number 之值
 //  例外:決定刪除或回收時機之鍵以 readerOf 取得之讀取器之 rd.strictNum 讀 —— 給了而無效即拒(未給 / null 仍取預設;跨套件規格〈輸入參數之檢測機制〉§11)
 //    含該等鍵或刪除對象之選擇鍵之 opt / cfg 節本身經 readerOf 取讀取器 —— 給了而非一般物件即拒(未給 / null = 未給;同規格 §4 V4 之 K3 例外之鍵)
 //    兩者之拋錯與訊息出自 wsemi getOptReader(ropt.name 指定訊息中之名稱, 如 'opt'、'cfg.claims');鍵只讀自有屬性, 讀取拋錯者得該鍵之固定訊息(不帶原錯誤)
 //    決定寫入或刪除位置之路徑鍵用 strictPathOr —— 給了而非「非空且不含 NUL 之字串」即拒(未給 / null = 未給;同規格 §11〈寫入或刪除目標之路徑 opt〉)
 //    組成寫入或刪除路徑之名稱(鎖名、節點 id)用 strictChildPath —— 須為單一檔名片段且落在上層資料夾之內
 //  使用端不得以 `||`(把有效之 0 換掉)或展開預設物件(明示 undefined 會蓋掉預設)代替
-
-/**
- * 整數設定:wsemi iseint(可帶 { use, min, max })判為有效者取其數字,否則回預設
- *
- * @param {*} v 輸入值
- * @param {*} def 輸入預設值
- * @param {Object} [opt={}] 輸入 iseint 之選項
- * @returns {*} 回傳數字或預設值
- * @example
- * console.log(intOr('4', 2, { min: 1 }), intOr(0, 2, { min: 1 }), intOr(null, 2), intOr(1.5, 2))
- * // => 4 2 2 2
- */
-export let intOr = (v, def, opt = {}) => (iseint(v, opt) ? Number(v) : def)
-
-/**
- * 數值設定:wsemi isenum(可帶 { use, gt, min, max … })判為有效者取其數字,否則回預設
- *
- * @param {*} v 輸入值
- * @param {*} def 輸入預設值
- * @param {Object} [opt={}] 輸入 isenum 之選項
- * @returns {*} 回傳數字或預設值
- * @example
- * console.log(numOr('1.5', 2), numOr(-1, 2, { use: 'nonnegative' }), numOr(0, 2, { gt: 0 }), numOr('', 2))
- * // => 1.5 2 2 2
- */
-export let numOr = (v, def, opt = {}) => (isenum(v, opt) ? Number(v) : def)
 
 /**
  * 取得設定節或 opt 之讀取器(wsemi getOptReader,訊息中之名稱為 name):未給(undefined / null)與一般物件(原型為 Object.prototype 或 null)⇒ 讀取器;
@@ -146,9 +122,9 @@ const BUDGET_MIN = { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxG
 export let budgetOf = (base, over = null) => {
     let out = { ...base, ...(over || {}) }
     for (let [k, min] of Object.entries(BUDGET_MIN)) {
-        if (Object.hasOwn(out, k)) { out[k] = intOr(out[k], base[k], { min }) }
+        if (Object.hasOwn(out, k)) { out[k] = iseint(out[k], { min }) ? Number(out[k]) : base[k] }
     }
     return out
 }
 
-export default { intOr, numOr, readerOf, isPathStr, strictPathOr, strictChildPath, budgetOf }
+export default { readerOf, isPathStr, strictPathOr, strictChildPath, budgetOf }

@@ -8,7 +8,7 @@ import size from 'lodash-es/size.js'
 import some from 'lodash-es/some.js'
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
-import { intOr, readerOf } from '../core/optNum.mjs'
+import { readerOf } from '../core/optNum.mjs'
 import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson } from '../core/jsonl.mjs'
 import { nowIso } from '../core/canonical.mjs'
@@ -365,7 +365,7 @@ export let generationCheck = (rsi, fdRound, { debt, turning = null, plan = null,
     //cfg.generation 之無效值(REC-25):ttlMs / heartbeatStaleMs 決定標記何時被接手 ⇒ 給了而無效即拋(先於任何寫入);escalateRounds ⇒ 預設
     let cfgGen = get(rsi.cfg, 'generation', null)
     let rd = readerOf(cfgGen, 'cfg.generation')
-    let O = { ttlMs: rd.strictNum('ttlMs', 24 * 3600000, { use: 'nonnegative' }, 'a non-negative number'), escalateRounds: intOr(cfgGen?.escalateRounds, 3, { use: 'count' }), heartbeatStaleMs: rd.strictNum('heartbeatStaleMs', HEARTBEAT_STALE_MS, { gt: 0 }, 'a positive number') }
+    let O = { ttlMs: rd.strictNum('ttlMs', 24 * 3600000, { use: 'nonnegative' }, 'a non-negative number'), escalateRounds: rd.int('escalateRounds', 3, { use: 'count' }, 'a non-negative integer'), heartbeatStaleMs: rd.strictNum('heartbeatStaleMs', HEARTBEAT_STALE_MS, { gt: 0 }, 'a positive number') }
     if (!(debt.debt > 0)) { return null }
     let armsHint = armsHintOf(rsi)
     return withLock(() => {

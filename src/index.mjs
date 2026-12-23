@@ -329,7 +329,7 @@ export let createRsi = (cfg = {}) => {
         return {
             mode: ev.mode || (ev.module ? 'spawn' : 'inProcess'), evaluatorModule: ev.module || null, evaluate: ev.evaluate || null, createContext: ev.createContext || null,
             ctxOpt: ev.ctxOpt || {}, protocol: ev.protocol || {}, meta: ev.meta || null, costOf: ev.costOf || null, tmpDir: paths.tmp, cwd: ev.cwd || process.cwd(), env: ev.env || null,
-            slots: { dir: paths.slots, max: budget.maxGlobalWorkers, timeoutMs: get(cfg, 'slots.timeoutMs', 3600000), staleMs: get(cfg, 'slots.staleMs', 6 * 3600000) },
+            slots: { dir: paths.slots, max: budget.maxGlobalWorkers, timeoutMs: get(cfg, 'slots.timeoutMs', 3600000) },
             //工作夾之清理(2026-09-29;cfg.runner, 未設 = 舊行為:保留)
             keepDir: rc.keepDir !== false, logDir: strictPathOr(rc.logDir, null, 'cfg.runner.logDir'), ...(rc.reclaimDays !== undefined ? { reclaimDays: rc.reclaimDays } : {}),
         }

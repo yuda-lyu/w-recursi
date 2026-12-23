@@ -21,7 +21,8 @@ import uniqBy from 'lodash-es/uniqBy.js'
 import values from 'lodash-es/values.js'
 import { specHash } from '../core/canonical.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
-import { intOr } from '../core/optNum.mjs'
+import iseint from 'wsemi/src/iseint.mjs'
+import { readerOf } from '../core/optNum.mjs'
 
 
 //臂目錄(arm catalog;2026-11-07 使用端需求:w-recursi 須能由外部注入指定多臂, 讓節點 agent 於探索 / 測試 / 計算時自選單臂或多臂去寫程式)
@@ -317,7 +318,7 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
     let D = {
         ...D0,
         requireReopenFor: isArray(D0.requireReopenFor) && D0.requireReopenFor.every(isestr) ? D0.requireReopenFor : ARMS_DEFAULTS.requireReopenFor,
-        maxCompose: intOr(D0.maxCompose, ARMS_DEFAULTS.maxCompose, { use: 'count' }),
+        maxCompose: readerOf(D0, 'cfg.arms.defaults').int('maxCompose', ARMS_DEFAULTS.maxCompose, { use: 'count' }, 'a non-negative integer'),
         menuTitle: isestr(D0.menuTitle) ? D0.menuTitle : ARMS_DEFAULTS.menuTitle,
     }
     let chk = validateCatalog(catalog, { operators: registry && isArray(registry.names) ? registry.names : null, fragments: _get(known, 'fragments', null), modules: _get(known, 'modules', null), carriers: _get(known, 'carriers', null), ...(isArray(lenient) ? { lenient } : {}), ...(isArray(lenientNames) ? { lenientNames } : {}) })
@@ -400,7 +401,7 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
                     next.push({ spec: k.spec, specHash: k.specHash || specHash(k.spec), path: [...s.path, k.op], arms: [...s.arms, id] })
                 }
             }
-            specs = uniqBy(next, 'specHash').filter((x) => ok(x.spec)).slice(0, intOr(max, D.maxCompose, { use: 'count' }))
+            specs = uniqBy(next, 'specHash').filter((x) => ok(x.spec)).slice(0, iseint(max, { use: 'count' }) ? Number(max) : D.maxCompose)
             if (!specs.length) { break }
         }
         return { specs: specs.filter((x) => x.path.length), skipped }

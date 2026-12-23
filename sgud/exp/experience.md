@@ -217,3 +217,12 @@ main 指 `dist/w-recursi.umd.js`(CJS / UMD)時,`"type": "module"` 會使 `.js` �
 - **替身要跟著實作之系統呼叫走**:`real` 模式除 `realpath` 外另以 `lstatSync` / `statSync` 沿上層比對身分;只換 `realpathSync.native` 之 UNC 替身會讓真的網路存取發生(逾時或假結果)。
 - **getOptReader 改寫自寫讀取器**:訊息逐字可照舊(`ropt.name` + `strict` 之 `desc`);節本身非物件之訊息由 `strict` 於讀任何鍵前拋出(`core/optNum.readerOf`)。行為差在只讀自有屬性、存取器拋錯改報固定訊息、`-0` → `0`;改寫時以這三項列案,不只比對既有訊息。
 - **變異檢查分檔配測試要配到覆蓋該行者**:依原始檔分輪而只配「同名」測試檔時,本輪首跑 77 列存活中有 20 列由未選入之既有案擊殺(`unit-resume`、`unit-resumeFix`、`unit-numInput`、`unit-package`),`--rerun` 擴大測試檔即轉被殺。分組時以 Grep 搜測試內呼叫改動函式之檔一併選入,可省掉第二輪。
+
+### §36 自寫之「判定 + 取預設」改用 wsemi `rd.int` / `rd.num`(2026-12-22,rd1457)
+
+- **對拍要兩軸**:只對拍「值」(有效 / 無效各類)會全部相同而漏掉讀法之差;另須對拍「承載鍵之物件」(類別實例、原型 getter、繼承鍵、陣列、函式、存取器拋錯、Proxy)。改後唯一之值差是 `-0` → `0`。
+- **物件軸之差異逐站查輸出,不以推理列舉**:讀鍵前先展開複製者(`runJobs` 之 `opt`、`policyDevCheck` 之 `{ ...cfgPd, ...opt }`、`extractTurning`)存取器拋錯仍照拋、`get` 陷阱仍生效;README 之差異清單依推理初寫時多列了三鍵,依對拍輸出才更正。
+- **原以解構收 `null` 者**:整個 `opt` 為 `null` 依跨套件規格 V4 視為未給,不為保留舊 `TypeError` 訊息而另寫特例;解構處寫 `opt ?? {}`,與讀取器對 `null` 之處置一致。
+- **wsemi 之一次性警告在測試內取得**:每 (標籤, 名, 鍵) 每行程只印一次,而本套件測試不得匯入 `wsemi`(`unit-package` ②)⇒ 以子行程(`test/tools/dbgWarnChild.mjs`)分組取得。
+- **變異檢查在高負載機器上要分檔跑**:`mutcheck` 預設每個變異前等 CPU 低於 75%(至多 3 分鐘),負載 99% 時全量不可行;改依原始檔分組(`--files` + `--test-cmd` 之 `--grep` 只跑涵蓋該檔改動處之案)、`--cpu-max 0`,存活者再 `--rerun` 擴大到整檔與相關檔。分組時只挑部分案會產生「假存活」(本輪 `unit-arms` AR04、`unit-numInput` NI08 已覆蓋者於首輪未選入)。
+- **時限類變異之案要讓時限有界在前**:`minWant` 預設改壞時取槽迴圈懸置 1 小時(同步忙等,單案逾時攔不住);先放帶 `timeoutMs` 之案,壞掉時以逾時拋錯現形。

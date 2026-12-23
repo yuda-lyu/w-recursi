@@ -188,7 +188,7 @@ describe('eval/runner + loop/explore + tree/store:暫時性失敗不計入前緣
             assert.deepEqual(last, { executed: 0, rejected: 0, retried: 0, blocked: 0, transient: 1 }, `invalid ${typeof v === 'symbol' ? 'symbol' : String(v)} 視同不設`)
             assert.equal(store.listFrontier()[0].status, 'proposed', `invalid ${typeof v === 'symbol' ? 'symbol' : String(v)}`); assert.equal(store.listFrontier()[0].transients, 5)
         }
-        //opt 之鍵缺 / undefined / null ⇒ 預設(不設上限);整個 opt 省略 ⇒ 預設(既有行為;整個 opt 給 null 仍如舊拋 TypeError,不在本功能範圍);呼叫端之 opt 物件不被改寫
+        //opt 之鍵缺 / undefined / null ⇒ 預設(不設上限);整個 opt 省略 ⇒ 預設(整個 opt 給 null 同此, 見 unit-cfgInvalid CI39);呼叫端之 opt 物件不被改寫
         let s3 = newStore(`v${n++}`)
         s3.pushFrontier([{ specHash: 'a', spec: P(1, 1) }])
         let o = Object.freeze({ maxTransient: 2, round: 1 })

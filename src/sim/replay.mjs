@@ -17,7 +17,8 @@ import sortBy from 'lodash-es/sortBy.js'
 import sum from 'lodash-es/sum.js'
 import uniq from 'lodash-es/uniq.js'
 import { specHash } from '../core/canonical.mjs'
-import { intOr, numOr } from '../core/optNum.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
+import { readerOf } from '../core/optNum.mjs'
 
 
 //夢境模擬器:在樹上重放一支探索策略, 不呼叫模型、不跑評估
@@ -58,11 +59,12 @@ const SIM_KEYS = { rounds: 'count', arms: 'count', novelty: 'count', global: 'co
  */
 export let cleanSimOpt = (opt = null) => {
     let o = { ...(opt || {}) }
+    let rd = readerOf(o, 'opt')
     let set = (k, v) => { if (v === null) { delete o[k] } else { o[k] = v } }
     for (let [k, kind] of Object.entries(SIM_KEYS)) {
-        if (Object.hasOwn(o, k)) { set(k, kind === 'count' ? intOr(o[k], null, { use: 'count' }) : numOr(o[k], null, { use: 'nonnegative' })) }
+        if (Object.hasOwn(o, k)) { set(k, kind === 'count' ? rd.int(k, null, { use: 'count' }, 'a non-negative integer') : rd.num(k, null, { use: 'nonnegative' }, 'a non-negative number')) }
     }
-    if (Object.hasOwn(o, 'defaultReplays') && o.defaultReplays !== 'visibleMedian') { set('defaultReplays', numOr(o.defaultReplays, null, { use: 'nonnegative' })) }
+    if (Object.hasOwn(o, 'defaultReplays') && o.defaultReplays !== 'visibleMedian') { set('defaultReplays', rd.num('defaultReplays', null, { use: 'nonnegative' }, 'a non-negative number or \'visibleMedian\'')) }
     return o
 }
 let medianOf = (a) => { let s = sortBy(a.filter(isFinite)); return s.length ? (s.length % 2 ? s[(s.length - 1) / 2] : (s[s.length / 2 - 1] + s[s.length / 2]) / 2) : null }
@@ -232,7 +234,8 @@ export let evaluatePolicy = (policyFn, nodes, env, opt = {}) => {
  */
 export let accept = (cur, cand, opt = {}) => {
     //margin / floor 之無效值 ⇒ 預設(REC-25;floor 非數字原使「全樣本不劣於」之檢查恆過)
-    let margin = numOr(opt?.margin, 0.05, { use: 'nonnegative' }), floor = numOr(opt?.floor, 0.9, { use: 'nonnegative' })
+    let rd = getOptReader('w-recursi', opt)
+    let margin = rd.num('margin', 0.05, { use: 'nonnegative' }, 'a non-negative number'), floor = rd.num('floor', 0.9, { use: 'nonnegative' }, 'a non-negative number')
     if (!cand || !isFinite(cand.heldOutMean)) { return { ok: false, why: '候選無有效分數' } }
     if ((cand.globalShort || 0) > 0) { return { ok: false, why: `探索保底不足:${cand.globalShort} 個重放輪之全域臂 < ${cand.minGlobal}(做夢對樹外探索不可識別 ⇒ 不得以做夢分數升版退回純利用)` } }
     if ((cand.structuralShort || 0) > 0) { return { ok: false, why: `結構保底不符:${cand.structuralShort} 個重放輪違反領域之結構約束(dream.structural)⇒ 不得以做夢分數升版撤銷` } }

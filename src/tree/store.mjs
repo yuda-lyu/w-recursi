@@ -18,7 +18,8 @@ import { withLock } from '../core/lock.mjs'
 import { readJsonl, writeJsonl, appendJsonl, writeFileAtomic } from '../core/jsonl.mjs'
 import { specHash, nowIso } from '../core/canonical.mjs'
 import { pidAlive } from '../core/proc.mjs'
-import { intOr, readerOf, strictChildPath } from '../core/optNum.mjs'
+import { readerOf, strictChildPath } from '../core/optNum.mjs'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
 
@@ -323,8 +324,9 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     //                   ⇒ 只動 status 為 proposed 之列:不計 retries、note 不動;transients + 1、transientNote(只留最近一次之摘要 ⇒ 不隨次數增長)、lastErrorAt
     //                      maxTransient 為正整數且 transients ≥ maxTransient ⇒ status blocked、resolvedAt(計入 blocked);否則維持 proposed(計入 transient)
     //  opt:{ maxRetries = 2(非非負整數 ⇒ 2), maxTransient = 0(wsemi iseint 判為正整數才採用;其餘 = 不設上限), round = null };回 { executed, rejected, retried, blocked }(有暫時性失敗而未封鎖者才另帶 transient: 筆數)
-    let resolveFrontier = (outcomes, { maxRetries = 2, maxTransient = 0, round = null } = {}) => {
-        maxRetries = intOr(maxRetries, 2, { use: 'count' })
+    let resolveFrontier = (outcomes, opt = {}) => {
+        let { maxTransient = 0, round = null } = opt ?? {}
+        let maxRetries = getOptReader('w-recursi', opt).int('maxRetries', 2, { use: 'count' }, 'a non-negative integer')
         let by = new Map((outcomes || []).filter((o) => o && o.specHash && o.status).map((o) => [o.specHash, o]))
         let res = { executed: 0, rejected: 0, retried: 0, blocked: 0 }
         if (!by.size) { return res }

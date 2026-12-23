@@ -7,7 +7,7 @@ import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson } from '../core/jsonl.mjs'
 import { nowIso } from '../core/canonical.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
-import { intOr, readerOf } from '../core/optNum.mjs'
+import { readerOf } from '../core/optNum.mjs'
 
 
 //changelog 之末次改版時刻(2026-09-29;純函式):
@@ -76,7 +76,8 @@ export let policyDevCheck = (rsi, fdRound, sums, opt = {}) => {
     let raw = { ...cfgPd, ...opt }
     //訊息中之名稱指向該值之來源
     let ttlFrom = Object.hasOwn(opt ?? {}, 'ttlMs') ? 'opt' : 'cfg.policyDev'
-    let O = { minRounds: intOr(raw.minRounds, 3, { use: 'count' }), ttlMs: readerOf(raw, ttlFrom).strictNum('ttlMs', 24 * 3600000, { use: 'nonnegative' }, 'a non-negative number') }
+    let rd = readerOf(raw, ttlFrom)
+    let O = { minRounds: rd.int('minRounds', 3, { use: 'count' }, 'a non-negative integer'), ttlMs: rd.strictNum('ttlMs', 24 * 3600000, { use: 'nonnegative' }, 'a non-negative number') }
     let last2 = sums.slice(-2)
     let stalled = last2.length === 2 && every(last2, (s) => (s.ladderGe1 || 0) === 0 && (s.nExecuted || 0) > 0)
     //距上次改版之輪數:summary.at 晚於末次改版時刻者(以時刻比較, 非字串);無可解析之改版時刻 ⇒ 全部輪次

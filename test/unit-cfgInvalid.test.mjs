@@ -2,12 +2,12 @@ import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
 import zlib from 'zlib'
-import { spawn, spawnSync } from 'child_process'
+import { spawn, spawnSync, execFile } from 'child_process'
 import { pathToFileURL } from 'url'
 import _ from 'lodash-es'
 import { createRsi, checkCfg } from '../src/index.mjs'
 import { runJobs, reclaimJobDirs } from '../src/eval/runner.mjs'
-import { acquireSlots, releaseSlots, slotsInUse, slotsStatus, reclaimDeadSlots, maxOfDir } from '../src/core/slots.mjs'
+import { acquireSlots, tryAcquireSlots, releaseSlots, slotsInUse, slotsStatus, reclaimDeadSlots, maxOfDir } from '../src/core/slots.mjs'
 import { withLock } from '../src/core/lock.mjs'
 import { makePaths } from '../src/core/paths.mjs'
 import { makeStore, STATUS } from '../src/tree/store.mjs'
@@ -68,6 +68,8 @@ import { makeTmp, FD_TEST } from './tools/tmpdir.mjs'
 //  CI26 withLock 之 opt 非一般物件 ⇒ 拒絕且不回收殘鎖、不建鎖夾、不執行臨界區
 //  CI27 runJobs 之 opt 非一般物件 ⇒ reject 且不回收工作夾、不派工
 //  CI28 cfg 之 claims / generation / policyDev / runner 節非一般物件 ⇒ createRsi 組裝期拒絕
+//  CI07b acquireSlots 之 want / max / minWant 預設與下界;reclaimDeadSlots / slotsStatus 之下界;maxOfDir 之無記錄上限
+//  CI41 runnerOpt() 之 slots:dir / max / timeoutMs(不帶 staleMs)
 //  起子程序或等持有者之案(CI27、CI03、CI04、CI06、CI07、CI09 系)置檔尾:快案先跑, --bail 可早停
 const TOY = path.join(FD_TEST, 'tools', 'toy.mjs')
 let P = (x, y) => ({ kind: 'point', x, y })
@@ -224,6 +226,7 @@ describe('設定鍵之無效值處置', function () {
         }
         assert.deepStrictEqual(await run('2'), { peak: 2, n: 10, nW: 2 })
         assert.deepStrictEqual(await run(3), { peak: 3, n: 10, nW: 3 })
+        assert.deepStrictEqual(await run(1), { peak: 1, n: 10, nW: 1 }, 'workers=1 照用')
     })
 
     it('CI05b workers 無效 ⇒ 4(spawn):job 有結果', async () => {
@@ -326,7 +329,7 @@ describe('設定鍵之無效值處置', function () {
         let min = mk('ci12e', { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 })
         assert.deepStrictEqual(_.pick(min.budget, ['arms', 'novelty', 'global', 'rounds', 'workers', 'maxGlobalWorkers']), { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 })
         //optNum 之預設匯出 = 具名匯出(本套件之模組慣例)
-        assert.deepStrictEqual(Object.keys(optNum).sort(), ['budgetOf', 'intOr', 'isPathStr', 'numOr', 'readerOf', 'strictChildPath', 'strictPathOr'])
+        assert.deepStrictEqual(Object.keys(optNum).sort(), ['budgetOf', 'isPathStr', 'readerOf', 'strictChildPath', 'strictPathOr'])
         //budgetOf 之下限本身可用於覆寫(0 覆寫非 0 之預設)
         assert.deepStrictEqual(optNum.budgetOf({ arms: 1, novelty: 1, global: 1, rounds: 1 }, { arms: 0, novelty: 0, global: 0, rounds: 0 }), { arms: 0, novelty: 0, global: 0, rounds: 0 })
         //explore 之覆寫:無效 ⇒ 實例預算(計畫與未覆寫者同)
@@ -1144,6 +1147,7 @@ describe('設定鍵之無效值處置', function () {
         let low = { heldOutMean: 11, inSample: { J: 8 } }
         assert.strictEqual(accept(cur, low).ok, false)
         assert.strictEqual(accept(cur, low, { floor: 0.5 }).ok, true, 'floor 有效值照用')
+        assert.strictEqual(accept(cur, low, { floor: -1 }).ok, false, 'floor 負值 ⇒ 0.9')
         //cleanSimOpt:計數鍵只收非負整數、數值鍵收非負有效數字;"visibleMedian" 保留
         assert.deepStrictEqual(cleanSimOpt({ rounds: 1.5, lambda: 0.5 }), { lambda: 0.5 })
         assert.deepStrictEqual(cleanSimOpt({ defaultReplays: 'visibleMedian' }), { defaultReplays: 'visibleMedian' })
@@ -1328,6 +1332,9 @@ describe('設定鍵之無效值處置', function () {
         }
         assert.deepStrictEqual(await run('def', {}), [5000])
         assert.deepStrictEqual(await run('str', { expandMs: '50' }), [50])
+        //下界為 > 0 且不逾計時器上限:1 照用;2^31 視為無效
+        assert.deepStrictEqual(await run('one', { expandMs: 1 }), [1], 'expandMs=1 照用')
+        assert.deepStrictEqual(await run('big', { expandMs: 2 ** 31 }), [5000], 'expandMs 逾計時器上限 ⇒ 5000')
     })
 
     it('CI06 slots.timeoutMs 無效 ⇒ 不立即逾時;slots.max 無效 ⇒ 8, 數字字串照其值', async () => {
@@ -1344,6 +1351,30 @@ describe('設定鍵之無效值處置', function () {
         for (let [i, v] of ['abc', '2', 0, -1, null, 1.5].entries()) {
             let r = await runJobs(jobs, { mode: 'spawn', evaluatorModule: TOY, workers: 1, tmpDir: path.join(t.dir, `ci06max_${i}`, 'tmp'), slots: { dir: path.join(t.dir, `ci06max_${i}`, 'slots'), max: v } })
             assert.strictEqual(r.results.get('a').ok, true, `slots.max=${JSON.stringify(v)}`)
+        }
+        //起跑即依所求取槽(want):補槽計時器 60 秒內不觸發, 2 格皆於起跑時取得
+        let two = [{ id: 'a', spec: P(1, 1) }, { id: 'b', spec: P(2, 2) }]
+        let rw = await runJobs(two, { mode: 'spawn', evaluatorModule: TOY, workers: 2, tmpDir: path.join(t.dir, 'ci06want', 'tmp'), slots: { dir: path.join(t.dir, 'ci06want', 'slots'), max: 2 }, expandMs: 60000 })
+        assert.strictEqual(rw.nWorkers, 2, '起跑即取 want 格')
+        //slots.timeoutMs 之下界為 > 0:0 ⇒ 3600000(等到占槽者釋放)
+        let d0 = path.join(t.dir, 'ci06z', 'slots')
+        let h0 = await holdSlot(d0, 1, 1500, path.join(t.dir, 'ci06z.log'))
+        try {
+            let r = await runJobs(jobs, { mode: 'spawn', evaluatorModule: TOY, workers: 1, tmpDir: path.join(t.dir, 'ci06z', 'tmp'), slots: { dir: d0, max: 1, timeoutMs: 0 } })
+            assert.strictEqual(r.results.get('a').ok, true, 'timeoutMs=0 ⇒ 3600000')
+        }
+        finally {
+            await h0.done
+        }
+        //1 照用:占槽期間即逾時
+        let d1 = path.join(t.dir, 'ci06one', 'slots')
+        let h1 = await holdSlot(d1, 1, 8000, path.join(t.dir, 'ci06one.log'))
+        try {
+            await assert.rejects(runJobs(jobs, { mode: 'spawn', evaluatorModule: TOY, workers: 1, tmpDir: path.join(t.dir, 'ci06one', 'tmp'), slots: { dir: d1, max: 1, timeoutMs: 1 } }), /逾時/)
+        }
+        finally {
+            h1.kill()
+            await h1.done
         }
     })
 
@@ -1408,6 +1439,45 @@ describe('設定鍵之無效值處置', function () {
         assert.strictEqual(slotsStatus(ds, { staleMs: 'abc' })[0].stale, true, 'staleMs 無效 ⇒ 6 小時')
     })
 
+    it('CI07b acquireSlots 之 want / max / minWant 預設與下界;reclaimDeadSlots、slotsStatus 之下界;maxOfDir 之無記錄上限', () => {
+        //minWant 未給 ⇒ 1:要 2 格而僅 1 格可得時照取 1 格(時限有界之案在前:預設值改壞時以逾時拋錯現形而非懸置)
+        let dp = dirs('ci07i')
+        let h2 = acquireSlots(dp, { want: 2, max: 1, timeoutMs: 300 })
+        assert.strictEqual(h2.length, 1, 'minWant 未給 ⇒ 1')
+        releaseSlots(h2)
+        //want 未給 ⇒ 1、max 未給 ⇒ 8
+        let dq = dirs('ci07j')
+        let h1 = acquireSlots(dq, { timeoutMs: 300 })
+        assert.deepStrictEqual([h1.length, maxOfDir(dq)], [1, 8], 'want 預設 1、max 預設 8')
+        releaseSlots(h1)
+        //minWant 0(低於下界)⇒ 1:全槽被占時等到逾時, 不得空手回傳
+        let dz = dirs('ci07k')
+        let hold = acquireSlots(dz, { want: 1, max: 1, timeoutMs: 300 })
+        try {
+            assert.throws(() => acquireSlots(dz, { want: 1, max: 1, minWant: 0, timeoutMs: 150 }), /逾時/)
+            //waitLogMs 之下界為 > 0:0.5 照用(等候中即記)
+            let act = () => assert.throws(() => acquireSlots(dz, { want: 1, max: 1, timeoutMs: 1000, waitLogMs: 0.5 }), /逾時/)
+            let lines = captureStderr(act)
+            assert.ok(lines.some((s) => s.includes('等待槽位')), 'waitLogMs=0.5 照用')
+            //slotsStatus 之 staleMs 下界為 0:負值 ⇒ 6 小時(剛取之槽不算過久)
+            assert.strictEqual(slotsStatus(dz, { staleMs: -1 })[0].stale, false, 'staleMs 負值 ⇒ 6 小時')
+        }
+        finally {
+            releaseSlots(hold)
+        }
+        //reclaimDeadSlots 之 max 下界為 0:負值 ⇒ 8
+        let dr = dirs('ci07l')
+        fs.mkdirSync(path.join(dr, 's0'), { recursive: true })
+        fs.writeFileSync(path.join(dr, 's0', 'owner'), '99999999 2020-01-01T00:00:00.000Z tok')
+        assert.strictEqual(reclaimDeadSlots(dr, { max: -1 }), 1, 'max 負值 ⇒ 8')
+        //maxOfDir 之無記錄上限:正整數或其數字字串照用, 其餘 ⇒ 8
+        let dmd = dirs('ci07m')
+        fs.mkdirSync(dmd, { recursive: true })
+        for (let [v, want] of [[undefined, 8], [1, 1], [3, 3], ['3', 3], [0, 8], [-1, 8], [1.5, 8], ['abc', 8], [null, 8]]) {
+            assert.strictEqual(maxOfDir(dmd, v), want, `dflt=${String(v)}`)
+        }
+    })
+
     it('CI09 withLock 之 staleMs 給了而無效 ⇒ 拋固定訊息、不回收殘鎖、不建鎖夾;null / 未給 = 300000(不奪走存活持有者之鎖)', async () => {
         let dead = deadPid()
         for (let [i, v] of BAD_POSITIVE.entries()) {
@@ -1457,5 +1527,175 @@ describe('設定鍵之無效值處置', function () {
             }
             finally { h.release(); await h.done }
         }
+        //下界為 > 0:0.5 照用(等候中即記)
+        let dir = dirs('ci09c_half')
+        let h = await holdLock(dir, 'k', 500)
+        try {
+            let act = () => withLock(() => 1, { dir, name: 'k', waitLogMs: 0.5 })
+            let lines = captureStderr(act)
+            assert.ok(lines.some((s) => s.includes('等待寫入鎖')), 'waitLogMs=0.5 照用')
+        }
+        finally {
+            h.release()
+            await h.done
+        }
+    })
+
+    //非一般物件或非自有屬性之形態:o 之鍵各給出「若讀得到就會改變結果」之值;own 之鍵於各形態皆為自有屬性
+    class Plain {
+        constructor(o) {
+            Object.assign(this, o)
+        }
+    }
+    let NOT_OWN = (o, own = {}) => [
+        ['類別實例', new Plain({ ...own, ...o })],
+        ['繼承屬性', Object.assign(Object.create(o), own)],
+        ['陣列', Object.assign([], own, o)],
+        ['函式', Object.assign(() => 0, own, o)],
+        ['拋錯之存取器', Object.defineProperties({ ...own }, Object.fromEntries(Object.keys(o).map((k) => [k, {
+            get: () => {
+                throw new Error('boom')
+            },
+            enumerable: true,
+        }])))],
+    ]
+
+    it('CI39 槽位 / 轉折點 / 晉升 / frontier 之數值鍵只讀一般物件之自有屬性(其餘形態與 null ⇒ 預設)', () => {
+        //槽位查詢:2 格持有中, max 讀到 1 則只計 1 格
+        let d = dirs('ci39a')
+        let hs = acquireSlots(d, { want: 2, max: 2 })
+        try {
+            assert.deepStrictEqual([slotsInUse(d, { max: 1 }), slotsStatus(d, { max: 1 }).length], [1, 1], '一般物件之自有屬性照讀')
+            for (let [n, o] of NOT_OWN({ max: 1 })) {
+                assert.deepStrictEqual([slotsInUse(d, o), slotsStatus(d, o).length], [2, 2], n)
+            }
+        }
+        finally {
+            releaseSlots(hs)
+        }
+        //slotsStatus 之 staleMs 與 reclaimDeadSlots 之 max
+        let dead = dirs('ci39b')
+        let mkDead = () => {
+            for (let i of [0, 1]) {
+                fs.mkdirSync(path.join(dead, `s${i}`), { recursive: true })
+                fs.writeFileSync(path.join(dead, `s${i}`, 'owner'), '99999999 2020-01-01T00:00:00.000Z tok')
+            }
+        }
+        mkDead()
+        for (let [n, o] of NOT_OWN({ staleMs: 1e13 })) {
+            assert.strictEqual(slotsStatus(dead, o)[0].stale, true, `staleMs:${n}`)
+        }
+        assert.strictEqual(reclaimDeadSlots(dead, { max: 0 }), 0)
+        for (let [n, o] of NOT_OWN({ max: 0 })) {
+            mkDead()
+            assert.strictEqual(reclaimDeadSlots(dead, o), 2, n)
+        }
+        //acquireSlots:want / max 照解構(繼承者仍讀), minWant / timeoutMs 只讀自有屬性 ⇒ 要 2 僅 1 格時取 1 格(讀到 minWant 2 即逾時拋錯)
+        let da = dirs('ci39c')
+        let got = acquireSlots(da, new Plain({ want: 2, max: 1, minWant: 2, timeoutMs: 100 }))
+        assert.strictEqual(got.length, 1)
+        releaseSlots(got)
+        //轉折點(拋錯之存取器:opt 之展開本即讀取而拋, 與改前同, 不列)
+        let reg = makeRegistry({ operators: toy.operators, validateSpec: toy.validateSpec, familyRank: toy.familyRank })
+        let N = (id, spec, S, parent = 'root', op = null) => ({ id, parent, round: 1, status: 'executed', spec, specHash: specHash(spec), origin: { operator: op }, aliasOf: null, score: { S, ladder: 1 } })
+        let nodes = [N('p1', P(0, 0), 80), N('c1', P(2, 0), 90, 'p1', 'P.x'), N('p2', P(0, -4), 85), N('p3', P(0, 6), 84)]
+        let env = { registry: reg, validateSpec: toy.validateSpec }
+        let base = extractTurning(nodes, env)
+        for (let [k, v] of [['minGain', 100], ['topParents', 0], ['maxProposals', 0]]) {
+            assert.notDeepStrictEqual(extractTurning(nodes, { ...env, [k]: v }), base, `${k}=${v} 照用`)
+            for (let [n, o] of NOT_OWN({ [k]: v }, env)) {
+                if (n !== '拋錯之存取器') {
+                    assert.deepStrictEqual(extractTurning(nodes, o), base, `${k}:${n}`)
+                }
+            }
+        }
+        //晉升判定
+        let cur = { heldOutMean: 10, inSample: { J: 10 } }
+        let cand = { heldOutMean: 10.2, inSample: { J: 10 } }
+        assert.strictEqual(accept(cur, cand, { margin: 0 }).ok, true, 'margin 照用')
+        for (let [n, o] of NOT_OWN({ margin: 0 })) {
+            assert.strictEqual(accept(cur, cand, o).ok, false, `margin:${n}`)
+        }
+        let weak = { heldOutMean: 11, inSample: { J: 5 } }
+        assert.strictEqual(accept({ heldOutMean: 10, inSample: { J: 10 } }, weak, { floor: 0 }).ok, true, 'floor 照用')
+        for (let [n, o] of NOT_OWN({ floor: 0 })) {
+            assert.strictEqual(accept({ heldOutMean: 10, inSample: { J: 10 } }, weak, o).ok, false, `floor:${n}`)
+        }
+        //frontier:maxRetries 讀到 0 則第一次失敗即封鎖
+        let paths = makePaths(dirs('ci39d'))
+        paths.ensure()
+        let store = makeStore({ paths, domain: toy.makeDomain() })
+        let shapes = NOT_OWN({ maxRetries: 0 })
+        store.pushFrontier(shapes.map((s, i) => ({ specHash: `h${i}`, spec: P(i, 0) })))
+        for (let [i, [n, o]] of shapes.entries()) {
+            assert.strictEqual(store.resolveFrontier([{ specHash: `h${i}`, status: 'error' }], o).retried, 1, n)
+        }
+        //整個 opt 為 null ⇒ 視為未給(同 undefined), 各鍵取預設
+        let dn = dirs('ci39e')
+        let hn = acquireSlots(dn, null)
+        assert.strictEqual(hn.length, 1, 'acquireSlots(dir, null) ⇒ 取 1 格')
+        let ht = tryAcquireSlots(dn, null)
+        assert.strictEqual(ht.length, 1, 'tryAcquireSlots(dir, null) ⇒ 取 1 格')
+        assert.deepStrictEqual([slotsInUse(dn, null), slotsStatus(dn, null).length], [2, 2])
+        releaseSlots([...hn, ...ht])
+        mkDead()
+        assert.strictEqual(slotsStatus(dead, null)[0].stale, true, 'slotsStatus(dir, null) ⇒ staleMs 取預設')
+        assert.strictEqual(reclaimDeadSlots(dead, null), 2)
+        store.pushFrontier([{ specHash: 'hnull', spec: P(99, 0) }])
+        let rn = () => store.resolveFrontier([{ specHash: 'hnull', status: 'error' }], null)
+        assert.deepStrictEqual([rn().retried, rn().blocked], [1, 1], 'resolveFrontier(…, null) ⇒ maxRetries 取預設 2(第 2 次失敗即封鎖)')
+    })
+
+    it('CI40 debug: true 時數值鍵之無效值各警告一次(鍵名、種類、預設值);未給 debug 不警告', async () => {
+        let warn = (name, key, desc, def) => `[w-recursi] invalid ${name}.${key}: must be ${desc}, using default ${def}`
+        let NN = 'a non-negative number'
+        let NI = 'a non-negative integer'
+        let PN = 'a positive number'
+        let PI = 'a positive integer'
+        //各組於子程序執行(wsemi 之「同名同鍵每行程只警告一次」不跨組)
+        let collect = (group) => new Promise((resolve, reject) => {
+            let args = [path.resolve('test/tools/dbgWarnChild.mjs'), group, dirs(`ci40_${group}`)]
+            execFile(process.execPath, args, { windowsHide: true, timeout: 60000 }, (err, stdout, stderr) => {
+                if (err) {
+                    reject(new Error(`${group}: ${stderr || err.message}`))
+                    return
+                }
+                resolve(JSON.parse(stdout))
+            })
+        })
+        let WANT = {
+            lock: [warn('opt', 'timeoutMs', NN, 120000), warn('opt', 'waitLogMs', PN, 10000)],
+            acquire: [warn('opt', 'minWant', PI, 1), warn('opt', 'timeoutMs', NN, 3600000), warn('opt', 'waitLogMs', PN, 60000)],
+            inUse: [warn('opt', 'max', NI, 8)],
+            reclaim: [warn('opt', 'max', NI, 8)],
+            status: [warn('opt', 'max', NI, 8), warn('opt', 'staleMs', NN, 21600000)],
+            runJobs: [warn('opt', 'workers', PI, 4), warn('opt', 'expandMs', 'a positive timer value', 5000), warn('opt.slots', 'max', PI, 8), warn('opt.slots', 'timeoutMs', PN, 3600000)],
+            rest: [
+                warn('cfg.generation', 'escalateRounds', NI, 3), warn('cfg.policyDev', 'minRounds', NI, 3), warn('cfg.arms.defaults', 'maxCompose', NI, 64),
+                warn('opt', 'minGain', NN, 0.05), warn('opt', 'topParents', NI, 6), warn('opt', 'maxProposals', NI, 10),
+                warn('opt', 'margin', NN, 0.05), warn('opt', 'floor', NN, 0.9),
+                warn('opt', 'rounds', NI, 'null'), warn('opt', 'lambda', NN, 'null'), warn('opt', 'defaultReplays', 'a non-negative number or \'visibleMedian\'', 'null'),
+                warn('opt', 'maxRetries', NI, 2),
+            ],
+            bounds: [],
+            quiet: [],
+        }
+        //每批 4 個並行
+        let groups = Object.keys(WANT)
+        for (let i = 0; i < groups.length; i += 4) {
+            let part = groups.slice(i, i + 4)
+            let got = await Promise.allSettled(part.map(collect))
+            part.forEach((group, k) => {
+                assert.strictEqual(got[k].status, 'fulfilled', String(got[k].reason))
+                assert.deepStrictEqual(got[k].value, WANT[group], group)
+            })
+        }
+    })
+
+    it('CI41 runnerOpt() 之 slots = { dir, max: budget.maxGlobalWorkers, timeoutMs: cfg.slots.timeoutMs ?? 3600000 }, 不帶 staleMs', () => {
+        let a = createRsi({ root: dirs('ci41a'), domain: toy.makeDomain() })
+        assert.deepStrictEqual(a.runnerOpt().slots, { dir: a.paths.slots, max: a.budget.maxGlobalWorkers, timeoutMs: 3600000 })
+        let b = createRsi({ root: dirs('ci41b'), domain: toy.makeDomain(), budget: { maxGlobalWorkers: 3 }, slots: { timeoutMs: 1234, staleMs: 5 } })
+        assert.deepStrictEqual(b.runnerOpt().slots, { dir: b.paths.slots, max: 3, timeoutMs: 1234 })
     })
 })
