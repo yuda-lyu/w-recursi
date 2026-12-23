@@ -125,6 +125,18 @@ describe('loop/generation:生成請求標記之持有者、失效接手與清除
         assert.equal(readJson(rsi.paths.genRequest).round, 'r777', '他輪之標記保留')
         assert.match(fs.readFileSync(path.join(e4.fd, 'report.md'), 'utf8'), /未清除/)
     })
+    it('readGenRequest 遇非 JSON 之標記 ⇒ null, stderr 恰一行而不含檔案內容', () => {
+        const MARK = 'zzMARKzz'
+        let rsi = fresh('badMarker')
+        fs.mkdirSync(path.dirname(rsi.paths.genRequest), { recursive: true })
+        fs.writeFileSync(rsi.paths.genRequest, `{"round": ${MARK}`)
+        let orig = fs.writeSync, lines = [], got
+        fs.writeSync = (fd, s, ...rest) => { if (fd === 2) { lines.push(String(s)); return String(s).length } return orig.call(fs, fd, s, ...rest) }
+        try { got = readGenRequest(rsi.paths) }
+        finally { fs.writeSync = orig }
+        assert.strictEqual(got, null)
+        assert.deepStrictEqual(lines, [`[w-recursi] 生成請求標記非 JSON, 視同無標記:${rsi.paths.genRequest}\n`])
+    })
     it('clearGenRequest:opt.round 只刪該輪之標記(作廢輪次);無 opt ⇒ 舊行為(無條件刪);非 JSON 之標記視同無標記;鎖已釋放', () => {
         let rsi = fresh('clear')
         writeJson(rsi.paths.genRequest, { at: iso(), round: 'r005' })

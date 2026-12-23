@@ -1,7 +1,7 @@
-import fs from 'fs'
-import path from 'path'
 import { fileURLToPath } from 'url'
 import { parseArgs } from 'util'
+import fsIsSameFile from 'wsemi/src/fsIsSameFile.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
@@ -12,6 +12,7 @@ import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 //    (實例:領域 CLI 之 `status` 漏 --mode ⇒ 起整輪;某模式之 `--nodes a` 之 --nodes 被忽略 ⇒ 全樹處理;`--max-count abc` ⇒ NaN ⇒ 數量無上限;
 //     `evidence --flag ture` ⇒ 寫成 false;`--workers` 缺值 ⇒ NaN ⇒ 取槽無聲忙等)
 //  本檔:util.parseArgs(strict)之上加 ① 型別 / 範圍 ② 逐模式旗標集 ③ 位置參數預設拒絕 ④ --help / -h 印用法 exit 0 ⑤ 錯誤一律 stderr 一行 + 用法、exit 2(未做任何事)
+//  **訊息不回顯給入值**:只寫規則、允許集合、由 spec 定義之選項名、個數與位置(給入值可能為密語、路徑或檔案內容);鍵名與模式名以自有鍵判定(constructor 等原型鏈上之名非已知)
 //  **呼叫端須在載入重模組、寫任何東西之前呼叫**(help / 錯誤參數不得有副作用)
 //  選項型別:'flag'(開關, 無值)| 'str' | 'int'(十進位安全整數)| 'num'(有效數字:十進位寫法, 不收 0x10 等)| 'list'(逗號分隔、去空白、不得為空)| 'bool'(值只收 true / false)| 'enum'(配 values)
 //    其餘欄:short(單字母別名)、default、min / max(int / num)、values(enum)、desc(用法說明)
@@ -60,19 +61,25 @@ let fmtUsage = (spec) => {
  */
 export let usageOf = fmtUsage
 
+//spec 所定之鍵(模式鍵居首, 其餘依 spec.options 之序), 供[可用]之列示
+let keysOf = (spec, modeKey) => [...(modeKey ? [modeKey] : []), ...Object.keys(spec.options || {}).filter((k) => k !== modeKey)]
+
 //--args-file <json>(2026-10-01:免 shell 引號之包裝 —— 實測對話紀錄自製包裝腳本 24 次):
 //  JSON 物件之鍵 = 選項名(或模式鍵), 值 = 該選項之值 ⇒ 展開為命令列記號(字串以 --k=值 之內嵌形, 值含空白 / 引號 / 前導減號皆原樣)後與命令列走同一驗證
 //    (型別 / 範圍 / 模式可用旗標 / 未知鍵);與命令列同鍵 ⇒ 拒(免歧義);只可給一次;旗標只收 true;清單收陣列(元素不得含逗號)或逗號字串;值須為純量
+//  回 { args(展開後之參數陣列), at(命令列所給之各項於原 argv 之索引;由檔展開者居後而無對應) }
 let expandArgsFile = (argv, spec) => {
     let idx = argv.map((a, i) => (a === '--args-file' || a.startsWith('--args-file=') ? i : -1)).filter((i) => i >= 0)
-    if (!idx.length) { return argv }
+    if (!idx.length) { return { args: argv, at: argv.map((a, j) => j) } }
     if (idx.length > 1) { throw new CliError('--args-file 只可給一次') }
     let i = idx[0], inline = argv[i].startsWith('--args-file=')
     let fp = inline ? argv[i].slice('--args-file='.length) : argv[i + 1]
     if (!fp || (!inline && fp.startsWith('--'))) { throw new CliError('--args-file 須給 JSON 檔路徑') }
-    let rest = argv.filter((a, j) => j !== i && !(!inline && j === i + 1))
-    let obj
-    try { obj = JSON.parse(fs.readFileSync(fp, 'utf8')) } catch (e) { throw new CliError(`--args-file 讀取 / 解析失敗:${fp}(${String(e.message).slice(0, 120)})`) }
+    let at = argv.map((a, j) => j).filter((j) => j !== i && !(!inline && j === i + 1))
+    let rest = at.map((j) => argv[j])
+    //fsReadJson 不拋錯(檔首之 BOM 略過);其 error 為字串或 Error, 皆不含路徑與檔案內容
+    let { success: obj, error } = fsReadJson(fp)
+    if (error) { throw new CliError(`--args-file 讀取 / 解析失敗(${typeof error === 'string' ? error : error.message})`) }
     //一般物件之單一判定(規格 O1;排程第 951 項):JSON.parse 之產物只有一般物件、陣列與純量
     if (!isPlainObj(obj)) { throw new CliError('--args-file 之內容須為 JSON 物件(鍵 = 選項名)') }
     let modeKey = spec.mode ? (spec.mode.key || 'mode') : null
@@ -84,9 +91,10 @@ let expandArgsFile = (argv, spec) => {
         else if (/^-[A-Za-z]$/.test(a) && shortOf[a.slice(1)]) { given.add(shortOf[a.slice(1)]) }
     }
     let toks = []
+    let specOf = (k) => (k === modeKey ? { type: 'str' } : (Object.hasOwn(opts, k) ? opts[k] : null))
     for (let [k, v] of Object.entries(obj)) {
-        let o = k === modeKey ? { type: 'str' } : opts[k]
-        if (!o) { throw new CliError(`--args-file 之鍵 ${k} 未知(可用:${[...(modeKey ? [modeKey] : []), ...Object.keys(opts)].join(' ')})`) }
+        let o = specOf(k)
+        if (!o) { throw new CliError(`--args-file 有 ${Object.keys(obj).filter((x) => !specOf(x)).length} 個未知之鍵(可用:${keysOf(spec, modeKey).join(' ')})`) }
         if (given.has(k)) { throw new CliError(`--${k} 同時見於命令列與 --args-file(擇一)`) }
         if (o.type === 'flag') { if (v !== true) { throw new CliError(`--args-file 之旗標 ${k} 只收 true(不給即 false)`) } toks.push(`--${k}`); continue }
         if (o.type === 'list' && Array.isArray(v)) {
@@ -98,12 +106,20 @@ let expandArgsFile = (argv, spec) => {
         if (v === null || typeof v === 'object') { throw new CliError(`--args-file 之 ${k} 須為純量`) }
         toks.push(`--${k}=${String(v)}`)
     }
-    return [...rest, ...toks]
+    return { args: [...rest, ...toks], at }
+}
+
+//首個未知參數於使用者所給引數中之序(由 1 起;選項與其值各算一個, --args-file 與其路徑亦計入)
+//  嚴格解析之錯誤不帶位置 ⇒ 另以非嚴格取記號, 判準與嚴格者同(選項名不在 options 之自有鍵;縮寫併寫如 -xy 者各字母同一位置)
+let ordOfUnknown = (args, options, at) => {
+    let { tokens } = parseArgs({ args, options, strict: false, allowPositionals: true, tokens: true })
+    let t = tokens.find((x) => x.kind === 'option' && !Object.hasOwn(options, x.name))
+    return at[t.index] + 1
 }
 
 //型別轉換與驗證;錯誤拋 CliError
 let coerce = (k, o, raw) => {
-    let bad = (why) => { throw new CliError(`--${k} ${why}(收到 ${JSON.stringify(raw)})`) }
+    let bad = (why) => { throw new CliError(`--${k} ${why}`) }
     switch (o.type) {
         case 'flag': return raw === true
         case 'str': if (raw === '') { bad('不得為空') } return raw
@@ -165,15 +181,16 @@ export let parseCli = (argv, spec, { exit = true } = {}) => {
         process.stderr.write(`${msg}(未執行任何動作;完整用法:node ${spec.name || '<本檔>'} --help)\n`)
         process.exit(2)
     }
-    try { argv = expandArgsFile(argv, spec) }
+    let args, at
+    try { ({ args, at } = expandArgsFile(argv, spec)) }
     catch (e) { if (e instanceof CliError) { return fail(e.message) } throw e }
     let p
-    try { p = parseArgs({ args: argv, options, strict: true, allowPositionals: true }) }
+    try { p = parseArgs({ args, options, strict: true, allowPositionals: true }) }
     catch (e) {
-        let m = String(e.message || e)
-        let msg = e.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' ? `未知參數:${(m.match(/'([^']+)'/) || [])[1] || m}`
-            : e.code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' ? `參數值錯:${m}`
-                : `參數錯:${m}`
+        //INVALID_OPTION_VALUE 之訊息只含已定義之選項名(缺值 / 旗標帶值), 併成一行照列;其餘之訊息會帶給入之旗標名 ⇒ 不列
+        let msg = e.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' ? `第 ${ordOfUnknown(args, options, at)} 個引數為未知參數(可用:${[...keysOf(spec, modeKey), 'args-file', 'help'].map((k) => `--${k}`).join(' ')})`
+            : e.code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' ? `參數值錯:${e.message.replace(/\s*\n\s*/g, ' ')}`
+                : `參數錯(${e.code || 'error'})`
         return fail(msg)
     }
     if (p.values.help) {
@@ -185,7 +202,7 @@ export let parseCli = (argv, spec, { exit = true } = {}) => {
         //位置參數
         let pos = spec.positionals || { min: 0, max: 0 }
         if (p.positionals.length < (pos.min || 0) || p.positionals.length > (pos.max ?? 0)) {
-            throw new CliError(p.positionals.length > (pos.max ?? 0) ? `不收位置參數:${p.positionals.join(' ')}${modeKey && p.positionals.length === 1 && spec.mode.modes[p.positionals[0]] ? `(是要 --${modeKey} ${p.positionals[0]} 嗎?)` : ''}` : `位置參數不足(須 ${pos.min}:${(pos.names || []).join(' ')})`)
+            throw new CliError(p.positionals.length > (pos.max ?? 0) ? `不收位置參數(收到 ${p.positionals.length} 個)${modeKey && p.positionals.length === 1 && Object.hasOwn(spec.mode.modes, p.positionals[0]) ? `(是要 --${modeKey} ${p.positionals[0]} 嗎?)` : ''}` : `位置參數不足(須 ${pos.min}:${(pos.names || []).join(' ')})`)
         }
         //明給之鍵(命令列與 --args-file 展開後;help 除外)
         let givenSet = new Set(Object.keys(p.values).filter((k) => k !== 'help' && p.values[k] !== undefined))
@@ -194,7 +211,7 @@ export let parseCli = (argv, spec, { exit = true } = {}) => {
         if (modeKey) {
             mode = p.values[modeKey] ?? spec.mode.default ?? null
             if (mode === null && spec.mode.required !== false) { throw new CliError(`須指定 --${modeKey}(${Object.keys(spec.mode.modes).join(' | ')})`) }
-            if (mode !== null && !spec.mode.modes[mode]) { throw new CliError(`未知 --${modeKey} ${mode}(可用:${Object.keys(spec.mode.modes).join(' | ')})`) }
+            if (mode !== null && !Object.hasOwn(spec.mode.modes, mode)) { throw new CliError(`未知之 --${modeKey}(可用:${Object.keys(spec.mode.modes).join(' | ')})`) }
             let allowed = new Set(spec.mode.modes[mode] || [])
             let given = [...givenSet].filter((k) => k !== modeKey)
             let stray = given.filter((k) => !allowed.has(k))
@@ -219,16 +236,24 @@ export let parseCli = (argv, spec, { exit = true } = {}) => {
 }
 
 //是否為本程序之進入點(各 CLI 之 isMain 判定, 單一實作;URL → 路徑只經 fileURLToPath)
+//  比對實際檔案而非路徑文字:經目錄連結 / 符號連結執行時 argv[1] 為連結路徑而 import.meta.url 為實際路徑, 比文字即判為非進入點 ⇒ 命令列無輸出而離開碼 0
 /**
- * 是否為本程序之進入點(各 CLI 之 isMain 判定,單一實作;URL 轉路徑只經 fileURLToPath)
+ * 是否為本程序之進入點(各 CLI 之 isMain 判定,單一實作;URL 轉路徑只經 fileURLToPath);比對兩者是否為同一實際檔案,故經目錄連結或符號連結執行亦為 true;判不出者(非 file: 之 URL、非字串且非 URL 物件者、無 process.argv[1])回 false,不拋錯
  *
- * @param {String} metaUrl 輸入 import.meta.url
+ * @param {String|URL} metaUrl 輸入 import.meta.url(字串)或 file: 之 URL 物件
  * @returns {Boolean} 回傳是否為進入點
  * @example
  * // 以 node 直接執行本檔時
  * console.log(isMainModule(import.meta.url))
  * // => true
  */
-export let isMainModule = (metaUrl) => !!process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(metaUrl))
+export let isMainModule = (metaUrl) => {
+    try {
+        return fsIsSameFile(process.argv[1], fileURLToPath(metaUrl))
+    }
+    catch (e) {
+        return false
+    }
+}
 
 export default { parseCli, usageOf, CliError, isMainModule }

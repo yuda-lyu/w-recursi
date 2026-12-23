@@ -26,6 +26,7 @@ import { runJobs } from '../eval/runner.mjs'
 import { reportOf } from './report.mjs'
 import { aliasShortOfDomain } from '../core/domainContract.mjs'
 import { extractTurning } from '../search/turning.mjs'
+import { rejectedTextOf } from '../search/arms.mjs'
 import { noveltyDebtOf, generationCheck, clearGenRequest, isGenerationFulfilled, readGenRequest, startHeartbeat, HEARTBEAT_MS } from './generation.mjs'
 import { makeRoundResume } from './resume.mjs'
 
@@ -283,7 +284,7 @@ let exploreOnce = async (rsi, opt, hbBox) => {
     let pickArms = () => {
         if (!useArms) { return }
         let pk = rsi.arms.pick(useArms, { reopen: armsReopen })
-        if (pk.rejected.length) { throw Object.assign(new Error(`explore: 選臂(useArms)被拒:${pk.rejected.map((r) => `${r.id}(${r.why})`).join('、')}`), { code: 'RSI_ARMS_REJECTED', rejected: pk.rejected }) }
+        if (pk.rejected.length) { throw Object.assign(new Error(`explore: 選臂(useArms)被拒:${rejectedTextOf(useArms, pk.rejected)}`), { code: 'RSI_ARMS_REJECTED', rejected: pk.rejected }) }
         useArms = pk.ok.map((a) => a.id)
         R = rsi.arms.restrict(useArms)
     }

@@ -5,6 +5,7 @@ import { spawnSync } from 'child_process'
 import { pathToFileURL } from 'url'
 import _ from 'lodash-es'
 import { createRsi, CFG_KEYS, checkCfg, makeArms, validateCatalog, checkArmsCfg, ARM_KEYS, ARMS_CFG_KEYS, unusedOf, featureOf } from '../src/index.mjs'
+import * as armsMod from '../src/search/arms.mjs'
 import { makeDomain, carriers, operators } from './tools/toy.mjs'
 import { CATALOG, ARMS } from './tools/toyArms.mjs'
 import { makeTmp, FD_PACK } from './tools/tmpdir.mjs'
@@ -18,6 +19,12 @@ import { makeTmp, FD_PACK } from './tools/tmpdir.mjs'
 //  AR05 coverage / menu:樹上節點依 origin.arms ∪ origin.operator 計入;特徵口徵;選單含每臂與未用格點
 //  AR06 CLI:--mode arms 印選單;--mode explore --dry --use-arms px 之計畫只含 P.x;--use-arms blk ⇒ exit 2 且未寫檔
 //  AR07 cfg:CFG_KEYS 含 arms;cfg.arms 未知鍵 / use 非陣列 ⇒ createRsi 拋錯;目錄不合 ⇒ 拋錯
+//  AR08 validateCatalog 之訊息以索引與鍵名定位, 不回顯給入值(REC-15);層以自有鍵判定(REC-26)
+//  AR09 算子名為 constructor、toString、length 等:落成、反查、覆蓋計數、選單皆照一般名處理(REC-26)
+//  AR10 選臂清單含目錄外之臂:訊息列其序而不回顯, 結構欄位 rejected 仍為原值;原型鏈上之名非已知之臂
+//  AR11 臂選單之變動文字含換行與 |:每列欄數等於表頭、列數等於臂數(REC-27);mdLine / mdCell 之值
+//  AR12 值不含換行與 | 者:選單逐字不變(行為保持)
+//  AR13 外給之 coverage 缺某臂:以自有鍵判定(REC-26), 臂名同原型鏈上之名者亦印 -
 describe('search/arms:臂目錄之注入、選臂、限臂、組合、覆蓋、選單、CLI', function () {
     this.timeout(180000)
     let t
@@ -38,8 +45,8 @@ describe('search/arms:臂目錄之注入、選臂、限臂、組合、覆蓋、�
         ] }
         let r = validateCatalog(bad, { operators: OPS, fragments: ['F1'] })
         let has = (re) => assert.ok(r.errors.some((e) => re.test(e)), `缺錯誤 ${re}:\n${r.errors.join('\n')}`)
-        has(/未知鍵 bogus/); has(/id 重複/); has(/status 須為/); has(/算子 Q\.z 不在登錄表/); has(/blocked 須附 blockedBy/); has(/blocked 不可 selectable/)
-        has(/片段 F9 不在 known\.fragments/); has(/requires 指向不存在之臂 nope/); has(/id 須為識別字/); has(/title 必填/); has(/layer Z 不在/); has(/realize 至少一項/)
+        has(/未知鍵 bogus/); has(/id 重複/); has(/status 須為/); has(/^臂\[1\] px:realize\[0\] 之算子不在登錄表$/); has(/blocked 須附 blockedBy/); has(/blocked 不可 selectable/)
+        has(/^臂\[3\] r:realize\[0\] 之片段不在 known\.fragments$/); has(/^臂\[3\] r:requires\[0\] 指向不存在之臂$/); has(/id 須為識別字/); has(/title 必填/); has(/^臂\[4\]:layer 不在 catalog\.layers\(/); has(/realize 至少一項/)
         assert.ok(r.warnings.some((w) => /used\.x 無對應之 grid\.x/.test(w)), r.warnings.join('\n'))
         assert.deepEqual(validateCatalog(null).errors, [])
         assert.ok(validateCatalog('x').errors.length === 1)
@@ -182,11 +189,173 @@ describe('search/arms:臂目錄之注入、選臂、限臂、組合、覆蓋、�
         assert.deepEqual(checkArmsCfg(undefined).errors, [])
         assert.deepEqual(checkCfg({ root: 'x', arms: { catalog: CATALOG } }).unknown, [])
         assert.throws(() => createRsi({ root: path.join(t.dir, 'ar07a'), domain: makeDomain(), arms: { catalog: CATALOG, bogus: 1 } }), /cfg\.arms 有未知鍵 bogus/)
-        assert.throws(() => createRsi({ root: path.join(t.dir, 'ar07b'), domain: makeDomain(), arms: { catalog: [{ id: 'a', layer: 'P', title: 'a', status: 'done', realize: [{ kind: 'operator', op: 'Nope.op' }] }] } }), /算子 Nope\.op 不在登錄表/)
+        assert.throws(() => createRsi({ root: path.join(t.dir, 'ar07b'), domain: makeDomain(), arms: { catalog: [{ id: 'a', layer: 'P', title: 'a', status: 'done', realize: [{ kind: 'operator', op: 'Nope.op' }] }] } }), /臂\[0\] a:realize\[0\] 之算子不在登錄表/)
         assert.throws(() => createRsi({ root: path.join(t.dir, 'ar07c'), domain: makeDomain(), arms: { catalog: CATALOG, use: ['blk'] } }), /封鎖/)
         let ok = createRsi({ root: path.join(t.dir, 'ar07d'), domain: makeDomain(), arms: { catalog: CATALOG, known: { carriers: ['origin', 'far'] } } })
         assert.equal(ok.arms.size, ARMS.length)
         let none = createRsi({ root: path.join(t.dir, 'ar07e'), domain: makeDomain() })
         assert.equal(none.arms.size, 0, '無目錄 ⇒ 空目錄(不拋)')
+    })
+
+    const MARK = 'zzMARKzz'
+    const MAN = [{ kind: 'manual', how: '—' }]
+
+    it('AR08 validateCatalog 之訊息以索引與鍵名定位, 不含給入值;不合法之 id 不出現於訊息;層名 constructor 不在層表 ⇒ 報錯', () => {
+        let cat = { layers: { P: '位置', Q: '標籤' }, arms: [
+            { id: 'a0', layer: 'P', title: 'x', status: 'sparse', realize: MAN },
+            { id: 'a1', layer: MARK, title: 'y', status: MARK, realize: [...MAN, { kind: 'operator', op: MARK }, { kind: 'fragment', mech: MARK }, { kind: 'generative', module: MARK }, { kind: 'carrier', name: MARK }], requires: ['a0', MARK], conflicts: ['a0', MARK] },
+            { id: `9 ${MARK}`, layer: 'constructor', title: 'z', status: 'sparse', realize: MAN },
+        ] }
+        let r = validateCatalog(cat, { operators: ['P.x'], fragments: ['F1'], modules: ['m1'], carriers: ['origin'] })
+        assert.deepStrictEqual(r.errors, [
+            '臂[1] a1:status 須為 done | partial | sparse | proposed | blocked',
+            '臂[1] a1:layer 不在 catalog.layers(P, Q)',
+            '臂[1] a1:realize[1] 之算子不在登錄表',
+            '臂[1] a1:realize[2] 之片段不在 known.fragments',
+            '臂[1] a1:realize[3] 之生成模組不在 known.modules',
+            '臂[1] a1:realize[4] 之載體不在 known.carriers',
+            '臂[2]:id 須為識別字(/^[A-Za-z][\\w-]*$/)',
+            '臂[2]:layer 不在 catalog.layers(P, Q)',
+            '臂[1] a1:requires[1] 指向不存在之臂',
+            '臂[1] a1:conflicts[1] 指向不存在之臂',
+        ])
+        assert.deepStrictEqual(r.warnings, [])
+        //非物件之臂、id 非字串或為識別字開頭而含他字者:只列索引
+        assert.deepStrictEqual(validateCatalog([null, { id: 5, title: 't', status: 'done', realize: MAN }, { id: `a ${MARK}`, title: 't', status: 'done', realize: MAN }]).errors.map((s) => s.slice(0, 5)), ['臂[0]:', '臂[1]:', '臂[2]:'])
+        //寬鬆之臂(治理之擴充):警告同樣不含名
+        let soft = validateCatalog([{ id: 'w', title: 't', status: 'sparse', realize: [{ kind: 'operator', op: MARK }] }], { operators: [], lenient: ['w'] })
+        assert.deepStrictEqual(soft, { errors: [], warnings: ['臂[0] w:realize[0] 之算子不在登錄表(治理之擴充:不可選至登錄為止)'], unregistered: ['w'] })
+        //寬鬆之名(lenientNames):四種落成之名皆改為警告(臂本身非擴充之臂)
+        let four = [{ id: 'w', title: 't', status: 'sparse', realize: [{ kind: 'operator', op: 'o' }, { kind: 'fragment', mech: 'f' }, { kind: 'generative', module: 'm' }, { kind: 'carrier', name: 'c' }] }]
+        let names = validateCatalog(four, { operators: [], fragments: [], modules: [], carriers: [], lenientNames: ['o', 'f', 'm', 'c'] })
+        assert.deepStrictEqual([names.errors, names.warnings.length, names.unregistered], [[], 4, ['w']])
+        //四種落成之名皆已登錄 ⇒ 無錯誤、無警告
+        assert.deepStrictEqual(validateCatalog(four, { operators: ['o'], fragments: ['f'], modules: ['m'], carriers: ['c'] }), { errors: [], warnings: [] })
+    })
+
+    it('AR09 算子名為 constructor、toString、length:makeArms 不拋, 反查得該臂, 未登錄者回 [];覆蓋之計數為數字且為一般物件;選單列出 length', () => {
+        let A = makeArms({ catalog: [
+            { id: 'c1', title: '甲', status: 'sparse', realize: [{ kind: 'operator', op: 'constructor' }] },
+            { id: 'c2', title: '乙', status: 'sparse', realize: [{ kind: 'operator', op: 'toString' }, { kind: 'origin', op: 'constructor' }] },
+        ] })
+        assert.deepStrictEqual([A.armsOfOp('constructor'), A.armsOfOp('toString'), A.armsOfOp('valueOf')], [['c1', 'c2'], ['c2'], []])
+        let N = (op, ladder = 0, extra = {}) => ({ origin: { operator: op, ...extra }, score: { ladder } })
+        let cov = A.coverage([N('constructor', 1), N('constructor', 3), N('constructor', 4), N('toString'), N('valueOf'), N('valueOf'), N('length'), N(null), N(null, 0, { arms: ['c1', 'hasOwnProperty'] })])
+        assert.deepStrictEqual(cov, {
+            byArm: {
+                c1: { n: 4, ge1: 3, ge4: 1, byOp: { constructor: 3 }, feature: 0 },
+                c2: { n: 4, ge1: 3, ge4: 1, byOp: { constructor: 3, toString: 1 }, feature: 0 },
+            },
+            unmapped: { valueOf: 2, length: 1 },
+            nNodes: 9,
+        })
+        assert.ok(A.menu({ coverage: cov }).includes('- 未對應任何臂之算子(origin.operator):valueOf 2、length 1'), A.menu({ coverage: cov }))
+        //目錄未登錄任何算子:反查與覆蓋不取到原型鏈上之成員
+        let B = makeArms({ catalog: [{ id: 'b1', title: '甲', status: 'sparse', realize: MAN }] })
+        assert.deepStrictEqual(B.armsOfOp('constructor'), [])
+        assert.deepStrictEqual(B.coverage([N('constructor')]).unmapped, { constructor: 1 })
+        //臂 id 為原型鏈上之名:非已知
+        assert.deepStrictEqual([B.get('constructor'), B.opsOf(['constructor']), B.carriersOf(['toString']), B.pick(['constructor'])], [null, [], [], { ok: [], rejected: [{ id: 'constructor', why: '目錄無此臂' }] }])
+        assert.deepStrictEqual(B.compose(['constructor'], { x: 1 }, { childrenOf: () => { throw new Error('不應呼叫') } }), { specs: [], skipped: ['constructor'] })
+        assert.deepStrictEqual(B.restrict(['constructor', 'b1']).armsOfItem({ kindOf: 'expand', op: 'P.x' }), [])
+        //清單、節點皆未給 ⇒ 空(臂 id 恰為 false 者亦不取到)
+        let F = makeArms({ catalog: [{ id: 'false', title: '甲', status: 'sparse', realize: [{ kind: 'operator', op: 'P.x' }, { kind: 'carrier', name: 'far' }] }] })
+        assert.deepStrictEqual([F.opsOf(), F.carriersOf(), F.opsOf(['false']), F.carriersOf(['false'])], [[], [], ['P.x'], ['far']])
+        assert.deepStrictEqual(F.coverage(), { byArm: { false: { n: 0, ge1: 0, ge4: 0, byOp: {}, feature: 0 } }, unmapped: {}, nNodes: 0 })
+        //層名為原型鏈上之名而無層表者:標題不印原型鏈上之成員
+        let C = makeArms({ catalog: [{ id: 'd1', layer: 'constructor', title: '甲', status: 'sparse', realize: MAN }] })
+        assert.ok(C.menuLines().includes('## constructor. '), C.menu())
+    })
+
+    it('AR10 選臂清單含目錄外之臂 ⇒ 訊息列其序(由 1 起)而不回顯, e.rejected 仍為原值;目錄內被拒之臂照列 id;原型鏈上之名非已知', async () => {
+        assert.throws(() => createRsi({ root: path.join(t.dir, 'ar10a'), domain: makeDomain(), arms: { catalog: CATALOG, use: ['px', MARK, 'blk'] } }), (e) => {
+            assert.strictEqual(e.message, 'createRsi: cfg.arms.use 被拒:第 2 個(目錄無此臂)、blk(封鎖:測試之裁示)')
+            return true
+        })
+        assert.throws(() => createRsi({ root: path.join(t.dir, 'ar10b'), domain: makeDomain(), arms: { catalog: CATALOG, use: ['constructor'] } }), { message: 'createRsi: cfg.arms.use 被拒:第 1 個(目錄無此臂)' })
+        let a = fresh('ar10c')
+        await assert.rejects(() => a.explore({ by: 'x', dry: true, useArms: ['px', MARK, 'blk'] }), (e) => {
+            assert.strictEqual(e.message, 'explore: 選臂(useArms)被拒:第 2 個(目錄無此臂)、blk(封鎖:測試之裁示)')
+            assert.strictEqual(e.code, 'RSI_ARMS_REJECTED')
+            assert.deepStrictEqual(e.rejected, [{ id: MARK, why: '目錄無此臂' }, { id: 'blk', why: '封鎖:測試之裁示' }])
+            return true
+        })
+        assert.strictEqual(armsMod.rejectedTextOf(MARK, a.arms.pick(MARK).rejected), '第 1 個(目錄無此臂)', '單一字串同清單(pick 收單一 id)')
+    })
+    it('AR10b 目錄內被封鎖之臂:訊息照列其 id(行為保持)', async () => {
+        let a = fresh('ar10d')
+        await assert.rejects(() => a.explore({ by: 'x', dry: true, useArms: ['blk'] }), { message: 'explore: 選臂(useArms)被拒:blk(封鎖:測試之裁示)' })
+    })
+
+    //表格列之欄數(以未跳脫之 | 計)
+    let nCols = (line) => line.split('|').length
+    //選單中各表格之資料列(表頭與分隔列除外), 每列附其表頭之欄數
+    let tableRows = (lines) => {
+        let out = [], head = null
+        for (let [i, l] of lines.entries()) {
+            if (!l.startsWith('|')) { head = null; continue }
+            if (head === null) { head = nCols(l); assert.strictEqual(nCols(lines[i + 1]), head, `分隔列欄數:${l}`); continue }
+            if (/^\|(?:---\|)+$/.test(l)) { continue }
+            out.push({ line: l, head })
+        }
+        return out
+    }
+
+    it('AR11 臂選單之標題、層標題、title、落成、未用格點、判定、未對應算子含換行與 | ⇒ 每列欄數等於表頭、列數等於臂數, 總列數與不含換行者同', () => {
+        let mk = (nl, bar) => makeArms({
+            catalog: { layers: { P: `位置${nl}層` }, arms: [
+                { id: 'a1', layer: 'P', title: `甲${nl}乙${bar}丙`, status: 'partial', realize: [{ kind: 'operator', op: `P${bar}x` }, { kind: 'manual', how: `手${nl}動` }], grid: { x: [`v${bar}w`, 1] }, verdict: `判${nl}定${bar}一`, reopen: `重${nl}啟` },
+                { id: 'a2', layer: 'P', title: '丁', status: 'blocked', blockedBy: `來${nl}源${bar}二`, realize: MAN },
+            ] },
+            defaults: { menuTitle: `選${nl}單` },
+        })
+        let cov = (A, nl) => A.coverage([{ origin: { operator: `Q${nl}y` } }])
+        let A = mk('\r\n', '|'), P = mk(' ', '/')
+        let got = A.menuLines({ coverage: cov(A, '\r\n') }), want = P.menuLines({ coverage: cov(P, ' ') })
+        assert.deepStrictEqual(got.map((l) => l.replace('v/w', 'v|w')), want.map((l) => l.replace('v/w', 'v|w')), '同以空白代換行、以 / 代 | 之輸出')
+        assert.ok(got.every((l) => !/[\r\n]/.test(l)), got.join('\n'))
+        let rows = tableRows(got)
+        assert.strictEqual(rows.length, 2, '列數等於臂數')
+        for (let r of rows) { assert.strictEqual(nCols(r.line), r.head, r.line) }
+        assert.strictEqual(A.menu({ coverage: cov(A, '\n') }).split('\n').length, got.length, '組成全文後之列數不增')
+        assert.strictEqual(got[0], '# 選 單(2 臂;可選 1;狀態:partial 1、blocked 1)')
+        assert.ok(got.includes('## P. 位置 層') && got.includes('- 未對應任何臂之算子(origin.operator):Q y 1'), got.join('\n'))
+        assert.ok(got.some((l) => l.startsWith('| a1 | partial | 是 | 甲 乙/丙 | P/x / (手 動) | x:"v/w",1 | ') && l.endsWith(' | 判 定/一;重啟:重 啟 |')), got.join('\n'))
+    })
+    it('AR11b mdLine / mdCell:換行(CRLF、LF、CR、連續)壓成一格空白、去各段頭尾空白與空段;不含換行者原樣;mdCell 另把每個 | 換為 /', () => {
+        for (let [v, line, cell] of [
+            ['甲\r\n乙|丙', '甲 乙|丙', '甲 乙/丙'], ['a\n\n b \r c', 'a b c', 'a b c'], ['\n a \n', 'a', 'a'], ['\r\n', '', ''],
+            [' a  b ', ' a  b ', ' a  b '], ['x|y|z', 'x|y|z', 'x/y/z'], ['', '', ''], [5, '5', '5'], [null, 'null', 'null'], [undefined, 'undefined', 'undefined'],
+        ]) {
+            assert.strictEqual(armsMod.mdLine(v), line, JSON.stringify(v))
+            assert.strictEqual(armsMod.mdCell(v), cell, JSON.stringify(v))
+        }
+    })
+    it('AR12 選單之值不含換行與 | 者:逐字為固定之列(行為保持)', () => {
+        let A = makeArms({ catalog: { layers: { P: '位置層' }, arms: [
+            { id: 'a1', layer: 'P', title: ' 甲  乙 ', status: 'done', realize: [{ kind: 'operator', op: 'P.x' }, { kind: 'spec', path: 'x' }, { kind: 'origin', op: 'root' }, { kind: 'carrier', name: 'far' }, { kind: 'generative', module: 'm' }, { kind: 'fragment', mech: 'F1' }], grid: { x: [-1, 1] }, used: { x: [1] }, verdict: '結案', reopen: '回歸' },
+            { id: 'a2', layer: 'P', title: '丁', status: 'blocked', blockedBy: '裁示', realize: MAN },
+            { id: 'a3', layer: 'P', title: '戊', status: 'sparse', realize: MAN },
+        ] } })
+        let cov = A.coverage([{ origin: { operator: 'P.x' }, score: { ladder: 4 }, spec: { x: 1 } }, { origin: { operator: 'Q.z' } }])
+        assert.deepStrictEqual(A.menuLines({ coverage: cov }), [
+            '# 可用臂選單(3 臂;可選 2;狀態:done 1、blocked 1、sparse 1)', '',
+            '選臂:`--use-arms <id,…>`(狀態 done 之臂須附 `--reopen <理由>`;blocked / 不可選者拒);多臂組合依所列次序施用各臂之算子。未用格點 = 目錄之 grid − used。覆蓋 = 節點 / 階 ≥ 1 / 階 ≥ 4(依 origin.arms ∪ origin.operator);特徵 = 規格含該臂特徵之節點。', '',
+            '## P. 位置層', '',
+            '| id | 狀態 | 可選 | 臂 | 落成 | 未用格點 | 覆蓋 | 特徵 | 判定 / 重啟 |', '|---|---|---|---|---|---|---|---|---|',
+            '| a1 | done | 是 |  甲  乙  | P.x / x / 來源 root / 載體 far / m.mjs / F1 | x:-1 | 1/1/1 | 1 | 結案;重啟:回歸 |',
+            '| a2 | blocked | 否 | 丁 | (—) | — | 0/0/0 | 0 | 封鎖:裁示 |',
+            '| a3 | sparse | 是 | 戊 | (—) | — | 0/0/0 | 0 |  |', '',
+            '- 未對應任何臂之算子(origin.operator):Q.z 1', '',
+        ])
+    })
+    it('AR13 選單外給之 coverage 缺某臂 ⇒ 覆蓋與特徵兩欄印 -(臂名為 constructor、toString 者同);有自有鍵者照印', () => {
+        let A = makeArms({ catalog: { layers: { P: '層' }, arms: ['constructor', 'toString', 'a1'].map((id) => ({ id, layer: 'P', title: 't', status: 'sparse', realize: MAN })) } })
+        let cells = (cov) => A.menuLines({ coverage: cov }).filter((l) => /^\| (?:constructor|toString|a1) /.test(l)).map((l) => l.split('|').slice(7, 9).map((x) => x.trim()))
+        const NONE = ['-', '-']
+        assert.deepStrictEqual(cells({ byArm: {}, unmapped: {} }), [NONE, NONE, NONE])
+        assert.deepStrictEqual(cells({}), [NONE, NONE, NONE], '無 byArm')
+        assert.deepStrictEqual(cells({ byArm: { toString: { n: 3, ge1: 2, ge4: 1, feature: 4 } } }), [NONE, ['3/2/1', '4'], NONE])
+        assert.deepStrictEqual(cells(A.coverage([])), [['0/0/0', '0'], ['0/0/0', '0'], ['0/0/0', '0']])
     })
 })

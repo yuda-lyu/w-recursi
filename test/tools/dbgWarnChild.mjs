@@ -26,7 +26,7 @@ let GROUPS = {
     status: () => slotsStatus(dir, dbg({ max: 'abc', staleMs: 'abc' })),
     runJobs: async () => {
         await runJobs([], dbg({ workers: 'abc', expandMs: 'abc' }))
-        await runJobs([{ id: 'a', spec: { kind: 'point', x: 1, y: 1 } }], { mode: 'spawn', evaluatorModule: path.resolve('test/tools/toy.mjs'), workers: 1, tmpDir: path.join(dir, 'tmp'), slots: dbg({ dir: path.join(dir, 'slots'), max: 'abc', timeoutMs: 'abc' }) })
+        await runJobs([{ id: 'a', spec: { kind: 'point', x: 1, y: 1 } }], { mode: 'spawn', evaluatorModule: path.resolve('test/tools/toy.mjs'), workers: 1, tmpDir: path.join(dir, 'tmp'), slots: dbg({ dir: path.join(dir, 'slots'), max: 1, timeoutMs: 'abc' }) })
     },
     rest: async () => {
         let rsi = createRsi({ root: path.join(dir, 'root'), domain: toy.makeDomain() }).init()

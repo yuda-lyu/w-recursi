@@ -53,4 +53,12 @@ describe('領域介面檢查(2026-09-25):已知鍵單一來源 DOMAIN_KEYS、cre
         assert.equal(w2.length, 0, '同一鍵每程序只警告一次')
         assert.throws(() => createRsi({ root: path.join(t.dir, 'd'), domain: makeDomain({ childBlok: () => null }), strictDomain: true }), /未知鍵 childBlok/)
     })
+
+    it('與原型鏈同名之鍵(constructor、toString、hasOwnProperty、__proto__)亦為未知鍵:checkDomain 列出、strictDomain ⇒ 拋錯(規則帳本 REC-26)', () => {
+        let names = ['constructor', 'toString', 'hasOwnProperty', '__proto__']
+        let d = Object.fromEntries([['score', () => 1], ...names.map((k) => [k, 1])])
+        assert.deepStrictEqual(checkDomain(d), { errors: [], unknown: names })
+        assert.deepStrictEqual(checkDomain({ score: () => 1 }), { errors: [], unknown: [] })
+        assert.throws(() => createRsi({ root: path.join(t.dir, 'e'), domain: { ...makeDomain(), toString: 1 }, strictDomain: true }), /未知鍵 toString/)
+    })
 })

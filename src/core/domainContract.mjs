@@ -73,7 +73,7 @@ export let checkDomain = (domain = {}) => {
         let want = castArray(spec.type)
         if (!want.includes(typeOf(v))) { errors.push(`domain.${k} 型別應為 ${want.join(' | ')}, 實為 ${typeOf(v)}(${spec.doc})`) }
     }
-    for (let k of keys(domain)) { if (!DOMAIN_KEYS[k]) { unknown.push(k) } }
+    for (let k of keys(domain)) { if (!Object.hasOwn(DOMAIN_KEYS, k)) { unknown.push(k) } }
     return { errors, unknown }
 }
 

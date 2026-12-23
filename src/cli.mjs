@@ -9,6 +9,7 @@ import mapValues from 'lodash-es/mapValues.js'
 import omitBy from 'lodash-es/omitBy.js'
 import round from 'lodash-es/round.js'
 import size from 'lodash-es/size.js'
+import fsIsFile from 'wsemi/src/fsIsFile.mjs'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
 import { parseCli } from './core/cli.mjs'
 import { writeFileAtomic } from './core/jsonl.mjs' //--mode arms --out 之整檔寫入(原子寫)
@@ -25,6 +26,7 @@ import { writeFileAtomic } from './core/jsonl.mjs' //--mode arms --out 之整檔
 //  --ack-pending(explore / auto;2026-11-14):cfg.governance.requireReview 為真而有逾期待審之提案時, 明示越過把關(未給 ⇒ exit 2 且不開輪)
 //  --use-arms <id,…>(2026-11-07;cfg.arms.catalog 之臂 id):本輪只用所選臂之算子 / 載體;狀態 done 之臂須 --reopen <理由>;blocked / 不可選 / 衝突 / 依賴缺 ⇒ exit 2 且不開輪
 //  2026-09-26(審查):參數經 core/cli.mjs —— --config 與 --mode 必填、未知 / 位置參數 / 值錯 / 旗標不適用於該模式 ⇒ exit 2 且不載入設定;布林只收 true / false
+//    --config 之檔不存在(或非檔案)、evidence 之 --node 之節點不存在 ⇒ 同為 exit 2;設定檔存在而其內容拋錯者照拋
 //  用途界線(2026-09-29):領域另有自己之 CLI 時(如領域之 run.mjs:auto 後另重產清單 / 總表、可設旗標、worker 上限較嚴), **輪次一律經領域 CLI**;
 //    本 CLI 供玩具領域 / 測試與 init / status / rescore / evidence / invalidate / reclaim / turning 之通用維運(同名模式之語義以領域 CLI 為準)
 let modes = { init: [], status: [], rescore: [], explore: ['arms', 'novelty', 'workers', 'dry', 'by', 'use-arms', 'reopen', 'ack-pending'], dream: ['accept', 'rounds'], auto: ['arms', 'novelty', 'workers', 'dry', 'by', 'accept', 'no-dream', 'use-arms', 'reopen', 'ack-pending'], turning: ['push'], reclaim: ['stale-ms'], evidence: ['node', 'ref', 'note', 'set', 'mech', 'usability', 'btcOK'], invalidate: ['ids', 'why'], arms: ['out'], proposals: ['out'], decide: ['id', 'accept', 'reject', 'why', 'by', 'arm-id', 'name', 'layer', 'title', 'desc', 'selectable', 'realize'] }
@@ -53,6 +55,10 @@ if (!V.config) { die('須 --config <cfg.mjs>') }
 if (MODE === 'evidence' && (!V.node || !V.ref)) { die('evidence 須 --node <id> --ref <..>') }
 if (MODE === 'invalidate' && (!V.ids || !V.why)) { die('invalidate 須 --ids a,b --why <..>') }
 if (MODE === 'decide' && (!V.id || !V.why || !!V.accept === !!V.reject)) { die('decide 須 --id <提案> --why <理由>,並於 --accept / --reject 擇一') }
+//設定檔之有無先查:否則由 import() 拋出(離開碼 1、印完整路徑與堆疊)
+if (!fsIsFile(path.resolve(V.config), { followLink: true })) {
+    die('--config 之檔不存在')
+}
 const { createRsi } = await import('./index.mjs')
 let cfg = (await import(pathToFileURL(path.resolve(V.config)).href)).default
 //寫入類模式之前置守門(可選;設定物件之 beforeWrite(what), 如領域之維護旗標 —— 2026-09-26:原經本 CLI 可繞過領域之停工機制);乾跑 / 唯讀不經此
@@ -86,7 +92,8 @@ if (outFp) {
     if (hit) { die('--out 不得指向狀態根之 governance 夾(提案帳正本與擴充檔由治理寫入)') }
 }
 //治理之 proposals(唯讀)/ decide(只寫治理檔)不初始化狀態根(2026-11-14:全新之狀態根不因查詢或被拒之審定而建夾)
-if (!['proposals', 'decide'].includes(MODE)) {
+//  evidence 於其參數檢查通過後才初始化(被拒 = 未執行任何動作)
+if (!['proposals', 'decide', 'evidence'].includes(MODE)) {
     rsi.init()
 }
 let bud = { arms: V.arms ?? rsi.budget.arms, novelty: V.novelty ?? rsi.budget.novelty, workers: V.workers ?? rsi.budget.workers, dry: V.dry, by: V.by || `pid${process.pid}`, ...(V['use-arms'] ? { useArms: V['use-arms'], reopen: V.reopen || null } : {}), ...(V['ack-pending'] ? { ackPending: true } : {}) }
@@ -128,7 +135,7 @@ else if (MODE === 'proposals') {
 else if (MODE === 'decide') {
     //主控之審定(2026-11-14):通過之臂目錄變更寫入擴充檔;不合(無此筆 / 已審定 / 參數不足 / 目錄結構不合)⇒ exit 2 且不寫任何檔
     let it = rsi.governance.list().find((x) => x.id === V.id)
-    if (!it) { die(`提案帳無此筆 ${V.id}`) }
+    if (!it) { die('提案帳無此筆') }
     const FIELD = { operator: 'op', fragment: 'mech', spec: 'path', carrier: 'name', generative: 'module', manual: 'how', origin: 'op' }
     let realize = (V.realize || []).map((s) => { let m = String(s).match(/^(operator|fragment|spec|carrier|generative|manual|origin):(.+)$/); if (!m) { die('--realize 須為 kind:名(kind 為 operator / fragment / spec / carrier / generative / manual / origin)') } return { kind: m[1], [FIELD[m[1]]]: m[2] } })
     let o = { accept: !!V.accept, why: V.why, ...(V.by ? { by: V.by } : {}) }
@@ -187,15 +194,27 @@ else if (MODE === 'rescore') { console.log(`重算 ${rsi.rescoreAll()} 節點`) 
 else if (MODE === 'evidence') {
     //證據鍵由領域宣告(2026-10-01:原只收寫死之 mech / usability / btcOK —— 領域之鍵寫進引擎):--set k=v 為通用形, 三旗標保留為別名
     let set = omitBy({ mech: V.mech, usability: V.usability, btcOK: V.btcOK }, isUndefined)
-    for (let kv of V.set || []) {
+    //訊息中之「--set 之第 N 組」= 使用者所給 k=v 之序(由 1 起);--set 重複給時解析器只取最後一次 ⇒ 先前各次之組數計入
+    let given = process.argv.slice(2).flatMap((a, i, as) => (a === '--set' ? [as[i + 1]] : a.startsWith('--set=') ? [a.slice('--set='.length)] : []))
+    let n0 = given.slice(0, -1).flatMap((s) => s.split(',')).length
+    for (let [i, kv] of (V.set || []).entries()) {
+        let ord = `--set 之第 ${n0 + i + 1} 組`
         let m = String(kv).match(/^([A-Za-z_][\w]*)=(.*)$/)
-        if (!m) { die(`--set 須為 k=v(收到 ${kv})`) }
-        if (m[1] in set) { die(`證據鍵 ${m[1]} 重複給定(--set 與別名旗標擇一)`) }
+        if (!m) { die(`${ord}須為 k=v`) }
+        //set['__proto__'] = v 不產生自有鍵 ⇒ 其後之宣告檢查看不到, 證據亦未寫入而仍以離開碼 0 結束 ⇒ 先拒
+        if (m[1] === '__proto__') { die(`${ord}之鍵不可為 __proto__`) }
+        if (Object.hasOwn(set, m[1])) { die(`${ord}之證據鍵重複給定(--set 與別名旗標擇一)`) }
         let raw = m[2]
         set[m[1]] = raw === 'true' ? true : raw === 'false' ? false : /^-?\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : raw
     }
     let declared = isArray(cfg.evidenceKeys) ? cfg.evidenceKeys : null
-    if (declared) { let bad = keys(set).filter((k) => !declared.includes(k)); if (bad.length) { die(`證據鍵 ${bad.join(', ')} 未於 cfg.evidenceKeys 宣告(已宣告:${declared.join(', ') || '無'})`) } }
+    if (declared && keys(set).some((k) => !declared.includes(k))) { die(`有證據鍵未於 cfg.evidenceKeys 宣告(已宣告:${declared.join(', ') || '無'})`) }
+    //id 須逐字相同(不分大小寫之檔案系統上, 大小寫不同之 id 亦讀得到檔)
+    let cur = rsi.store.getNode(V.node)
+    if (!cur || cur.id !== V.node) {
+        die('--node 之節點不存在')
+    }
+    rsi.init()
     let n = rsi.setEvidence(V.node, set, { ref: V.ref, note: V.note ?? null })
     console.log(`${V.node} evidence ${JSON.stringify(set)} → 階梯 ${n.score ? n.score.ladder : '-'} S ${n.score ? n.score.S : '-'}`)
 }

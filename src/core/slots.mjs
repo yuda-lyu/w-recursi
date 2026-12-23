@@ -1,9 +1,8 @@
 import fs from 'fs'
 import path from 'path'
-import { fileURLToPath } from 'url'
 import { sleepMs } from './lock.mjs'
 import { pidAlive, readOwner, newToken, ownerLine, ownedBy, waitNote } from './proc.mjs'
-import { parseCli } from './cli.mjs'
+import { parseCli, isMainModule } from './cli.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 
@@ -38,7 +37,7 @@ let recordMax = (dir, max) => {
     catch (e) {}
 }
 /**
- * 槽位夾之上限:max(取槽時記於 <dir>/.max 之上限或預設值, 現存最大槽號 + 1)——CLI 未帶 --max 時據以顯示與回收
+ * 槽位夾之上限:max(取槽時記於 <dir>/.max 之上限或預設值, 現存最大槽號 + 1)——CLI 未帶 --max 時據以顯示與回收;.max 之內容去頭尾空白後須為正整數才採用,其餘(空檔、小數、0x10、超出安全整數等)視同無記錄
  *
  * @param {String} dir 輸入槽位夾
  * @param {Number} [dflt=8] 輸入無記錄時之預設上限
@@ -58,11 +57,11 @@ let recordMax = (dir, max) => {
  * fs.rmSync(dir, { recursive: true, force: true })
  */
 export let maxOfDir = (dir, dflt = 8) => {
-    let rec = NaN
-    try { rec = Number(fs.readFileSync(path.join(dir, FN_MAX), 'utf8').trim()) } catch (e) {}
+    let rec = null
+    try { let s = fs.readFileSync(path.join(dir, FN_MAX), 'utf8').trim(); rec = iseint(s, { min: 1 }) ? Number(s) : null } catch (e) {}
     let hi = 0
     try { for (let f of fs.readdirSync(dir)) { let m = f.match(/^s(\d+)$/); if (m) { hi = Math.max(hi, Number(m[1]) + 1) } } } catch (e) {}
-    return Math.max(Number.isFinite(rec) && rec > 0 ? rec : (iseint(dflt, { min: 1 }) ? Number(dflt) : 8), hi)
+    return Math.max(rec ?? (iseint(dflt, { min: 1 }) ? Number(dflt) : 8), hi)
 }
 //判死(附判死時所讀之 owner, 供回收之核對):owner 有效 ⇒ 持有者不存活;owner 空檔 / 半寫 / 無(舊形)⇒ 夾之 mtime 逾 2 秒寬限(2026-09-25 修雙持有競態)
 let judge = (fd) => {
@@ -72,11 +71,12 @@ let judge = (fd) => {
 }
 let isDead = (fd) => judge(fd).dead
 let sameOwner = (a, b) => (a === null ? b === null : !!b && a.pid === b.pid && a.at === b.at && a.token === b.token)
-//want / max 之數值防呆(2026-09-26 審查:`--workers` 缺值 ⇒ NaN ⇒ 一格也不取、條件永不成立 ⇒ 無聲忙等 1 小時)
-let checkCounts = (want, max) => {
-    if (!Number.isInteger(want) || want < 0) { throw new Error(`取槽之 want 須為非負整數(收到 ${want})`) }
-    if (!Number.isInteger(max) || max < 1) { throw new Error(`取槽之 max 須為正整數(收到 ${max})`) }
-}
+//want / max 之讀取(兩個取槽函數共用):max 會寫入 .max 而影響其他行程 ⇒ 給了而無效即拒(不退回預設), 先於建夾與任何寫入;null 為未給, 十進位數字字串照其值
+//  want 無效時若放行 ⇒ 一格也不取、條件永不成立 ⇒ 無聲忙等到逾時
+let readCounts = (rd) => ({
+    want: rd.strictInt('want', 1, { min: 0 }, 'a non-negative integer'),
+    max: rd.strictInt('max', 8, { min: 1 }, 'a positive integer'),
+})
 //—— 輔助夾:s{i}.{tmp|rel|dead}-<token>(token = `pid.時戳.亂碼`;名內 pid = 建立者)——
 const RE_AUX = /^s(\d+)\.(tmp|rel|dead)-(\d+)\./
 const TRANSIENT = ['EPERM', 'EACCES', 'EBUSY'] //Windows:被開啟之檔 / 目標為既存之夾
@@ -162,12 +162,13 @@ let holdersNote = (dir, max) => slotsStatus(dir, { max }).map((s) => `${s.slot}:
 
 //取 want 個槽(至少 minWant 個才回;否則等到 timeoutMs);回 handles(可能少於 want)
 /**
- * 取槽(跨 session 之計數信號量,目錄 rename 之原子性):取 want 個,至少 minWant 個才回,否則等到 timeoutMs 並拋錯;持有者存活即不回收,持有者已死者取槽時自動回收
+ * 取槽(跨 session 之計數信號量,目錄 rename 之原子性):取 want 個,至少 minWant 個才回,否則等到 timeoutMs 並拋錯;持有者存活即不回收,持有者已死者取槽時自動回收;want、max 給了而無效、或 opt 非一般物件即拋錯
  *
  * @param {String} dir 輸入槽位夾
- * @param {Object} [opt={}] 輸入選項 { want:Number(預設 1), max:Number(預設 8), minWant:Number(預設 1;非正整數 ⇒ 1), timeoutMs:Number(預設 3600000;非非負有效數字 ⇒ 預設, 0 = 不等), waitLogMs:Number(預設 60000;非大於 0 之有效數字 ⇒ 預設) }
+ * @param {Object} [opt={}] 輸入選項(須為一般物件;undefined 與 null 為未給){ want:Number(非負整數,預設 1), max:Number(正整數,預設 8), minWant:Number(預設 1;非正整數 ⇒ 1), timeoutMs:Number(預設 3600000;非非負有效數字 ⇒ 預設, 0 = 不等), waitLogMs:Number(預設 60000;非大於 0 之有效數字 ⇒ 預設) };
+ *   want 與 max 給了而無效即拋錯(不改用預設),undefined 與 null 為未給,十進位數字字串照其值
  * @returns {Array} 回傳 handles [{ i, fd, token }](可能少於 want)
- * @throws {Error} want 或 max 非整數、逾時取不到槽時拋出
+ * @throws {Error} opt 非一般物件、want 或 max 無效時拋出(先於建立槽位夾與任何寫入);逾時取不到槽時拋出
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -183,9 +184,8 @@ let holdersNote = (dir, max) => slotsStatus(dir, { max }).map((s) => `${s.slot}:
  * fs.rmSync(dir, { recursive: true, force: true })
  */
 export let acquireSlots = (dir, opt = {}) => {
-    let { want = 1, max = 8 } = opt ?? {}
-    checkCounts(want, max)
     let rd = getOptReader('w-recursi', opt)
+    let { want, max } = readCounts(rd)
     let minWant = rd.int('minWant', 1, { min: 1 }, 'a positive integer')
     let timeoutMs = rd.num('timeoutMs', 3600000, { use: 'nonnegative' }, 'a non-negative number')
     let waitLogMs = rd.num('waitLogMs', 60000, { gt: 0 }, 'a positive number')
@@ -205,12 +205,12 @@ export let acquireSlots = (dir, opt = {}) => {
 }
 //不等待之試取(2026-09-25:runner 運行中補槽用):掃一輪, 取到幾個算幾個(可能 0 個)
 /**
- * 不等待之試取:掃至多兩輪(死槽於第一輪被回收後第二輪可取),取到幾個算幾個(可能 0 個)
+ * 不等待之試取:掃至多兩輪(死槽於第一輪被回收後第二輪可取),取到幾個算幾個(可能 0 個);want、max 給了而無效、或 opt 非一般物件即拋錯
  *
  * @param {String} dir 輸入槽位夾
- * @param {Object} [opt={}] 輸入選項 { want:Number(預設 1), max:Number(預設 8) }
+ * @param {Object} [opt={}] 輸入選項(須為一般物件;undefined 與 null 為未給){ want:Number(非負整數,預設 1), max:Number(正整數,預設 8) };兩者給了而無效即拋錯,十進位數字字串照其值
  * @returns {Array} 回傳 handles
- * @throws {Error} want 或 max 非整數時拋出
+ * @throws {Error} opt 非一般物件、want 或 max 無效時拋出(先於建立槽位夾與任何寫入)
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -225,8 +225,8 @@ export let acquireSlots = (dir, opt = {}) => {
  * fs.rmSync(dir, { recursive: true, force: true })
  */
 export let tryAcquireSlots = (dir, opt = {}) => {
-    let { want = 1, max = 8 } = opt ?? {}
-    checkCounts(want, max)
+    let rd = getOptReader('w-recursi', opt)
+    let { want, max } = readCounts(rd)
     fs.mkdirSync(dir, { recursive: true })
     recordMax(dir, max)
     sweepAux(dir)
@@ -357,8 +357,7 @@ export let reclaimDeadSlots = (dir, opt = {}) => {
 
 export default { acquireSlots, tryAcquireSlots, releaseSlots, slotsInUse, slotsStatus, reclaimDeadSlots, slotAuxOf, pidAlive, maxOfDir }
 
-let isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url))
-if (isMain) {
+if (isMainModule(import.meta.url)) {
     //參數經 core/cli.mjs(2026-09-26):未知 / 位置參數 / 值錯 exit 2
     const USAGE = '用法:node w-recursi/src/core/slots.mjs --status <dir> [--max N] | --reclaim <dir> [--max N](未帶 --max ⇒ 取槽時所記之上限 / 現存最大槽號 + 1 / 8 之大者)'
     let { values: V } = parseCli(process.argv.slice(2), { name: 'w-recursi/src/core/slots.mjs', usage: USAGE, options: { status: { type: 'str' }, reclaim: { type: 'str' }, max: { type: 'int', min: 1, max: 1024 } } })

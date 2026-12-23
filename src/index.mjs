@@ -34,7 +34,7 @@ import { noveltyDebtOf, generationCheck, clearGenRequest, readGenRequest, marker
 import { simulate, evaluatePolicy, accept, DEFAULT_SIM, aliasMapOfNodes } from './sim/replay.mjs'
 import { runJobs, reclaimJobDirs, jobKey } from './eval/runner.mjs'
 import { DOMAIN_KEYS, checkDomain, aliasShortOfDomain } from './core/domainContract.mjs'
-import { makeArms, validateCatalog, checkArmsCfg, catalogArmsOf, selectableOf, unusedOf, featureOf, ARM_KEYS, ARMS_CFG_KEYS, ARM_STATUS, REALIZE_KINDS, ARMS_DEFAULTS } from './search/arms.mjs'
+import { makeArms, validateCatalog, checkArmsCfg, rejectedTextOf, catalogArmsOf, selectableOf, unusedOf, featureOf, ARM_KEYS, ARMS_CFG_KEYS, ARM_STATUS, REALIZE_KINDS, ARMS_DEFAULTS } from './search/arms.mjs'
 import { makeGovernance, checkGovernanceCfg, checkProposals, applyArmExtensions, readArmExtensions, lenientIdsOf, lenientNamesOf, effectiveCatalogOf, nextArmId, nextLayerId, renderProposals, PROPOSAL_KINDS, PROPOSAL_STATUS, GOVERNANCE_DEFAULTS, GOVERNANCE_CFG_KEYS } from './search/governance.mjs'
 
 
@@ -87,14 +87,18 @@ const DELETE_TIMING_CFG = [
     ['policyDev', 'ttlMs', { use: 'nonnegative' }, 'a non-negative number'],
     ['runner', 'reclaimDays', {}, 'a valid number'],
 ]
-//含上列鍵之節:本身給了而非一般物件 ⇒ fatal(讀不到鍵會改用預設;該節之鍵不再逐一檢);未給 / null = 未給
-const DELETE_TIMING_SECTIONS = ['claims', 'generation', 'policyDev', 'runner']
+//寫入共用紀錄而影響其他行程之上限(同規格 §11):maxGlobalWorkers 經 runnerOpt() 成為 slots.max 而寫入 <槽位夾>/.max ⇒ 給了而無效即 fatal, 不退回預設;未給 / null = 預設。列之格式同上, 以整數讀
+const SHARED_LIMIT_CFG = [
+    ['budget', 'maxGlobalWorkers', { min: 1 }, 'a positive integer'],
+]
+//含上列兩表之鍵之節:本身給了而非一般物件 ⇒ fatal(讀不到鍵會改用預設;該節之鍵不再逐一檢);未給 / null = 未給
+const STRICT_SECTIONS = ['claims', 'generation', 'policyDev', 'runner', 'budget']
 //決定寫入或刪除位置之 cfg 路徑鍵(同規格 §11〈寫入或刪除目標之路徑 opt〉):給了而非「非空且不含 NUL 之字串」⇒ fatal(組裝期即拒, 先於任何寫入);未給 / null = 預設
 //  root 之假值仍由 createRsi 之「缺 root」報;runner.logDir 之節本身無效者不再逐一檢
 const PATH_CFG = ['root', 'tmpDir', 'runner.logDir']
 //cfg 檢查(純函式;createRsi 據以警告 / strictDomain 拋錯):→ { unknown:[鍵], notes:[{ key, msg }] }
 /**
- * cfg 檢查(純函式;createRsi 據以警告或拋錯):未知頂層鍵、有 cfg.dream 而未設 targetLadder 之提示、evidenceKeys 型別、cfg.arms 與 cfg.governance 之形(fatal)、決定刪除或回收時機之鍵(claims.staleMs、generation.ttlMs、generation.heartbeatStaleMs、policyDev.ttlMs、runner.reclaimDays)給了而無效、或其所屬之節(claims、generation、policyDev、runner)給了而非一般物件、決定寫入位置之路徑鍵(root、tmpDir、runner.logDir)給了而非非空字串(含 NUL 亦然;fatal)
+ * cfg 檢查(純函式;createRsi 據以警告或拋錯):未知頂層鍵、有 cfg.dream 而未設 targetLadder 之提示、evidenceKeys 型別、cfg.arms 與 cfg.governance 之形(fatal)、決定刪除或回收時機之鍵(claims.staleMs、generation.ttlMs、generation.heartbeatStaleMs、policyDev.ttlMs、runner.reclaimDays)或寫入共用紀錄之上限(budget.maxGlobalWorkers)給了而無效、或其所屬之節(claims、generation、policyDev、runner、budget)給了而非一般物件、決定寫入位置之路徑鍵(root、tmpDir、runner.logDir)給了而非非空字串(含 NUL 亦然;fatal)
  *
  * @param {Object} [cfg={}] 輸入 createRsi 之設定
  * @returns {Object} 回傳 { unknown:Array(未知鍵), notes:Array([{ key, msg, fatal? }]) }
@@ -118,7 +122,7 @@ export let checkCfg = (cfg = {}) => {
     for (let e of checkGovernanceCfg(cfg.governance).errors) { notes.push({ key: 'cfg.governance', msg: `createRsi: ${e}`, fatal: true }) }
     //各節之讀取器(節本身非一般物件者沒有讀取器:其鍵不再逐一檢)
     let readers = {}
-    for (let sec of DELETE_TIMING_SECTIONS) {
+    for (let sec of STRICT_SECTIONS) {
         try {
             readers[sec] = readerOf(get(cfg, sec), `cfg.${sec}`)
         }
@@ -126,17 +130,21 @@ export let checkCfg = (cfg = {}) => {
             notes.push({ key: `cfg.${sec}`, msg: `createRsi: ${e.message}`, fatal: true })
         }
     }
-    for (let [sec, key, spec, desc] of DELETE_TIMING_CFG) {
-        if (!readers[sec]) {
-            continue
-        }
-        try {
-            readers[sec].strictNum(key, null, spec, desc)
-        }
-        catch (e) {
-            notes.push({ key: `cfg.${sec}.${key}`, msg: `createRsi: ${e.message}`, fatal: true })
+    let checkKeys = (table, read) => {
+        for (let [sec, key, spec, desc] of table) {
+            if (!readers[sec]) {
+                continue
+            }
+            try {
+                read(readers[sec], key, spec, desc)
+            }
+            catch (e) {
+                notes.push({ key: `cfg.${sec}.${key}`, msg: `createRsi: ${e.message}`, fatal: true })
+            }
         }
     }
+    checkKeys(DELETE_TIMING_CFG, (rd, key, spec, desc) => rd.strictNum(key, null, spec, desc))
+    checkKeys(SHARED_LIMIT_CFG, (rd, key, spec, desc) => rd.strictInt(key, null, spec, desc))
     for (let key of PATH_CFG) {
         if (key.includes('.') && !readers[key.split('.')[0]]) {
             continue
@@ -220,7 +228,7 @@ export let createRsi = (cfg = {}) => {
     let checkUse = (a, head) => {
         if (!size(get(cfg, 'arms.use'))) { return }
         let pk = a.pick(cfg.arms.use, { reopen: get(cfg, 'arms.defaults.reopen', null) })
-        if (pk.rejected.length) { throw new Error(`${head}cfg.arms.use 被拒:${pk.rejected.map((r) => `${r.id}(${r.why})`).join('、')}`) }
+        if (pk.rejected.length) { throw new Error(`${head}cfg.arms.use 被拒:${rejectedTextOf(cfg.arms.use, pk.rejected)}`) }
     }
     let makeArmsOf = (catalog, lenient, lenientNames = null) => makeArms({ catalog, defaults: get(cfg, 'arms.defaults', {}), registry, known: get(cfg, 'arms.known', {}), ...(lenient ? { lenient } : {}), ...(lenientNames ? { lenientNames } : {}) })
     //擴充檔之原文(比對用;無檔 ⇒ '')
@@ -364,7 +372,7 @@ export let createRsi = (cfg = {}) => {
             x.evidence.refs.push({ ref, set, note, at: nowIso() })
             rescore(x, domain)
         })
-        if (!n) { throw new Error(`setEvidence: 無節點 ${id}`) }
+        if (!n) { throw new Error('setEvidence: 無此節點') }
         return n
     }
     rsi.rescoreAll = () => { let k = 0; for (let r of store.listIndex()) { if (store.updateNode(r.id, (n) => (n.raw ? void rescore(n, domain) : false))) { k++ } } return k }

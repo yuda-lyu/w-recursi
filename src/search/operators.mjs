@@ -55,7 +55,14 @@ export let makeRegistry = ({ operators = [], validateSpec = null, familyRank = {
         if (!op || !size(op.controls)) { return [] }
         return childrenOf(child.spec, { ops: op.controls }).map((c) => ({ ...c, controlOf: child.specHash, reason: `${c.reason}(${child.op} 之對照)` }))
     }
-    let rankOf = (opName) => { let op = byName[opName]; if (!op) { return 9 } return isNumber(op.rank) ? op.rank : (get(familyRank, op.family, 9)) }
+    //算子名與 family 皆以自有鍵判定(constructor 等原型鏈上之名不當成已登錄);查無或值為 undefined ⇒ 9
+    let rankOf = (opName) => {
+        let op = Object.hasOwn(byName, opName) ? byName[opName] : null
+        if (!op) { return 9 }
+        if (isNumber(op.rank)) { return op.rank }
+        let r = familyRank && Object.hasOwn(familyRank, op.family) ? familyRank[op.family] : undefined
+        return r === undefined ? 9 : r
+    }
     let isControlOp = (opName) => some(operators, (o) => includes(o.controls || [], opName))
     return { operators, childrenOf, controlsFor, rankOf, isControlOp, names: operators.map((o) => o.name) }
 }

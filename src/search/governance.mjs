@@ -12,11 +12,12 @@ import keys from 'lodash-es/keys.js'
 import mapValues from 'lodash-es/mapValues.js'
 import omit from 'lodash-es/omit.js'
 import omitBy from 'lodash-es/omitBy.js'
+import iseint from 'wsemi/src/iseint.mjs'
 import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson, writeFileAtomic } from '../core/jsonl.mjs'
 import { nowIso } from '../core/canonical.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
-import { catalogArmsOf, catalogLayersOf, validateCatalog, ARM_KEYS } from './arms.mjs'
+import { catalogArmsOf, catalogLayersOf, validateCatalog, ARM_KEYS, mdLine } from './arms.mjs'
 
 
 //治理(governance;2026-11-14,使用端 Gitea #138):搜尋之詞彙(臂目錄)再廣也是限制 —— 迴圈須能自己調整它, 而調整須經審定
@@ -92,13 +93,16 @@ let readJsonSafe = (fp) => { try { return readJson(fp, null) } catch (e) { retur
 let norm = (v) => String(v || '').replace(/\s+/g, '').toLowerCase()
 
 /**
- * cfg.governance 之形檢查(純函式;createRsi 據以拋錯):須為物件、無未知鍵、requireReview 為布林、maxPendingRounds 為非負整數、gateKinds 為類別陣列;各鍵為 undefined 或 null 時取預設
+ * cfg.governance 之形檢查(純函式;createRsi 據以拋錯):須為物件、無未知鍵、requireReview 為布林、maxPendingRounds 為非負整數(收十進位數字字串,組裝時轉為數字)、gateKinds 為類別陣列;各鍵為 undefined 或 null 時取預設
  *
  * @param {*} gc 輸入 cfg.governance
  * @returns {Object} 回傳 { errors:Array(字串) }
  * @example
  * console.log(checkGovernanceCfg(undefined).errors.length, checkGovernanceCfg({ requireReview: 1 }).errors.length, checkGovernanceCfg({ foo: 1 }).errors.length, checkGovernanceCfg({ gateKinds: null }).errors.length)
  * // => 0 1 1 0
+ *
+ * console.log(checkGovernanceCfg({ maxPendingRounds: '2' }).errors.length, checkGovernanceCfg({ maxPendingRounds: 1.5 }).errors[0])
+ * // => 0 cfg.governance.maxPendingRounds 須為非負整數
  */
 export let checkGovernanceCfg = (gc) => {
     let errors = []
@@ -107,7 +111,7 @@ export let checkGovernanceCfg = (gc) => {
     let unknown = keys(gc).filter((k) => !GOVERNANCE_CFG_KEYS.includes(k))
     if (unknown.length) { errors.push(`cfg.governance 有未知鍵 ${unknown.join(', ')}(已知鍵 ${GOVERNANCE_CFG_KEYS.join(', ')})`) }
     if (!isNil(gc.requireReview) && !isBoolean(gc.requireReview)) { errors.push('cfg.governance.requireReview 須為布林') }
-    if (!isNil(gc.maxPendingRounds) && !(Number.isSafeInteger(gc.maxPendingRounds) && gc.maxPendingRounds >= 0)) { errors.push('cfg.governance.maxPendingRounds 須為非負整數') }
+    if (!isNil(gc.maxPendingRounds) && !iseint(gc.maxPendingRounds, { min: 0 })) { errors.push('cfg.governance.maxPendingRounds 須為非負整數') }
     if (!isNil(gc.gateKinds) && !(isArray(gc.gateKinds) && gc.gateKinds.every((k) => PROPOSAL_KINDS.includes(k)))) { errors.push(`cfg.governance.gateKinds 須為類別陣列(${PROPOSAL_KINDS.join(' / ')})`) }
     return { errors }
 }
@@ -173,7 +177,7 @@ export let applyArmExtensions = (catalog, ext) => {
     if (xl.length && !keys(baseLayers).length) { throw new Error('臂目錄之擴充:基底目錄無層表(catalog.layers), 不能新增層') }
     for (let [i, l] of xl.entries()) {
         if (!isPlainObject(l) || !isString(l.id) || !ID_RE.test(l.id) || !str(l.title)) { throw new Error(`臂目錄之擴充:layers[${i}] 須為 { id(識別字), title }`) }
-        if (layers[l.id] !== undefined) { throw new Error(`臂目錄之擴充:層 ${l.id} 已存在`) }
+        if (Object.hasOwn(layers, l.id)) { throw new Error(`臂目錄之擴充:layers[${i}] 之層已存在`) }
         layers[l.id] = str(l.title)
     }
     let hasLayers = keys(layers).length > 0
@@ -185,28 +189,28 @@ export let applyArmExtensions = (catalog, ext) => {
             //值為 undefined 之鍵視同未給(與 decide 一致;2026-11-14 外審 Argon #5)
             let a = isPlainObject(e.arm) ? omitBy(e.arm, isUndefined) : e.arm
             if (!isPlainObject(a) || !isString(a.id)) { throw new Error(`臂目錄之擴充:arms[${i}] 之 add 須附 arm(含 id)`) }
-            if (arms.some((x) => x.id === a.id)) { throw new Error(`臂目錄之擴充:臂 ${a.id} 已存在`) }
-            if (hasLayers && !(a.layer in layers)) { throw new Error(`臂目錄之擴充:臂 ${a.id} 之層 ${a.layer} 不存在(先提新層)`) }
+            if (arms.some((x) => x.id === a.id)) { throw new Error(`臂目錄之擴充:arms[${i}] 所加之臂已存在`) }
+            if (hasLayers && !Object.hasOwn(layers, a.layer)) { throw new Error(`臂目錄之擴充:arms[${i}] 之層不存在(先提新層)`) }
             let useN = arms.some((x) => Number.isInteger(x.n))
             arms.push({ ...(useN ? { n: maxN() + 1 } : {}), status: 'proposed', ...omit(a, ['n', 'origin']), ...(origin ? { origin } : {}) })
         }
         else if (e.op === 'revise') {
             let k = arms.findIndex((x) => x.id === e.id)
-            if (k < 0) { throw new Error(`臂目錄之擴充:要修訂之臂 ${e.id} 不存在`) }
+            if (k < 0) { throw new Error(`臂目錄之擴充:arms[${i}] 要修訂之臂不存在`) }
             let p = isPlainObject(e.patch) ? omitBy(e.patch, isUndefined) : {}
             let bad = keys(p).filter((x) => !REVISABLE.includes(x))
-            if (bad.length) { throw new Error(`臂目錄之擴充:修訂 ${e.id} 之欄 ${bad.join(', ')} 不可改或未知(可改之欄 ${REVISABLE.join(', ')})`) }
-            if (!keys(p).length) { throw new Error(`臂目錄之擴充:修訂 ${e.id} 須附 patch(可改之欄 ${REVISABLE.join(', ')})`) }
+            if (bad.length) { throw new Error(`臂目錄之擴充:arms[${i}] 之修訂之欄 ${bad.join(', ')} 不可改或未知(可改之欄 ${REVISABLE.join(', ')})`) }
+            if (!keys(p).length) { throw new Error(`臂目錄之擴充:arms[${i}] 之修訂須附 patch(可改之欄 ${REVISABLE.join(', ')})`) }
             //值為 null 之鍵 = 刪除該鍵(2026-11-14,Gitea #144);必填欄不得刪
             let del = keys(p).filter((x) => p[x] === null)
             let req = del.filter((x) => REQUIRED_KEYS.includes(x) || (x === 'layer' && hasLayers))
-            if (req.length) { throw new Error(`臂目錄之擴充:修訂 ${e.id} 之必填欄 ${req.join(', ')} 不得刪除(null)`) }
-            if (hasLayers && !isNil(p.layer) && !(p.layer in layers)) { throw new Error(`臂目錄之擴充:臂 ${e.id} 之層 ${p.layer} 不存在`) }
+            if (req.length) { throw new Error(`臂目錄之擴充:arms[${i}] 之修訂之必填欄 ${req.join(', ')} 不得刪除(null)`) }
+            if (hasLayers && !isNil(p.layer) && !Object.hasOwn(layers, p.layer)) { throw new Error(`臂目錄之擴充:arms[${i}] 之 patch.layer 不存在`) }
             arms[k] = { ...omit(arms[k], del), ...omit(p, del), ...(origin ? { origin: { ...(arms[k].origin || {}), revised: origin } } : {}) }
         }
         else if (e.op === 'retire') {
             let k = arms.findIndex((x) => x.id === e.id)
-            if (k < 0) { throw new Error(`臂目錄之擴充:要停用之臂 ${e.id} 不存在`) }
+            if (k < 0) { throw new Error(`臂目錄之擴充:arms[${i}] 要停用之臂不存在`) }
             arms[k] = { ...omit(arms[k], ['selectable', 'requires']), status: 'blocked', blockedBy: `停用(治理):${str(e.why) || '未註明'}`, ...(origin ? { origin: { ...(arms[k].origin || {}), retired: origin } } : {}) }
         }
         else { throw new Error(`臂目錄之擴充:arms[${i}] 之 op 須為 add / revise / retire`) }
@@ -355,7 +359,7 @@ export let nextLayerId = (catalog) => {
 let lineOf = (x) => `〔${KIND_LABEL[x.kind] || x.kind}〕${x.arm ? `${x.arm} ` : ''}${x.title || ''}${x.layer ? `(層:${x.layer})` : ''}:${x.mechanism}${x.boundary ? `;與既有臂之界線:${x.boundary}` : ''}${x.evidence ? `(依據:${x.evidence})` : ''}${isArray(x.sources) && x.sources.length ? `(出處:${x.sources.join('、')})` : ''}`
 let whoOf = (x) => `${isNil(x.round) ? '' : `第 ${x.round} 輪;`}${x.from || '未註明'}`
 /**
- * 提案帳之渲染(markdown;純函式):待審在前(依編號)、已審定在後(依編號新者在前)
+ * 提案帳之渲染(markdown;純函式):待審在前(依編號)、已審定在後(依編號新者在前);每筆一列,欄內之換行壓成一格空白
  *
  * @param {Object} ledger 輸入提案帳 { seq, items }
  * @returns {String} 回傳 markdown
@@ -369,8 +373,8 @@ export let renderProposals = (ledger) => {
     let pend = items.filter((x) => x.status === 'pending')
     let done = items.filter((x) => x.status !== 'pending').reverse()
     let L = ['# 治理:提案帳', '', '> 由引擎產生,不手改(正本 proposals.json)。下層提案、主控審定;通過之臂目錄變更寫入 extensions.json,下一次組裝(或 reloadArms)起生效。', '']
-    L.push(`## 待審(${pend.length} 筆)`, '', pend.length ? pend.map((x) => `- **${x.id}**(${whoOf(x)})${lineOf(x)}${x.note ? `〔${x.note}〕` : ''}`).join('\n') : '(無)', '')
-    L.push(`## 已審定(${done.length} 筆;新者在前)`, '', done.length ? done.map((x) => `- **${x.id}** 〔${STATUS_LABEL[x.status] || x.status}${get(x, 'decision.ref') ? ` ⇒ \`${x.decision.ref}\`` : ''}〕(${whoOf(x)};${KIND_LABEL[x.kind] || x.kind})${x.arm ? `${x.arm} ` : ''}${x.title || ''}:${String(x.mechanism).slice(0, 160)} —— 審定(${get(x, 'decision.by', '-')}):${get(x, 'decision.why', '')}`).join('\n') : '(無)', '')
+    L.push(`## 待審(${pend.length} 筆)`, '', pend.length ? pend.map((x) => mdLine(`- **${x.id}**(${whoOf(x)})${lineOf(x)}${x.note ? `〔${x.note}〕` : ''}`)).join('\n') : '(無)', '')
+    L.push(`## 已審定(${done.length} 筆;新者在前)`, '', done.length ? done.map((x) => mdLine(`- **${x.id}** 〔${STATUS_LABEL[x.status] || x.status}${get(x, 'decision.ref') ? ` ⇒ \`${x.decision.ref}\`` : ''}〕(${whoOf(x)};${KIND_LABEL[x.kind] || x.kind})${x.arm ? `${x.arm} ` : ''}${x.title || ''}:${String(x.mechanism).slice(0, 160)} —— 審定(${get(x, 'decision.by', '-')}):${get(x, 'decision.why', '')}`)).join('\n') : '(無)', '')
     return L.join('\n')
 }
 
@@ -408,7 +412,9 @@ export let renderProposals = (ledger) => {
 export let makeGovernance = (rsi) => {
     let { paths } = rsi
     let gc = isPlainObject(get(rsi.cfg, 'governance')) ? rsi.cfg.governance : {}
-    let G = Object.freeze({ ...GOVERNANCE_DEFAULTS, ...omitBy(gc, isNil) })
+    //maxPendingRounds 轉為數字(收數字字串):gate 以之與輪號相加, 字串會變串接
+    let G0 = { ...GOVERNANCE_DEFAULTS, ...omitBy(gc, isNil) }
+    let G = Object.freeze({ ...G0, maxPendingRounds: Number(G0.maxPendingRounds) })
     let lockOpt = { dir: paths.governance, name: 'governance' }
     //提案帳:不存在 ⇒ 空帳;存在而非 JSON 或形不合 ⇒ 拋錯(不當成空帳, 免被下一次寫入覆蓋)
     //  形:{ seq:非負安全整數, items:[] };每列 id 為 P + 數字且唯一、seq ≥ 最大編號(免重用編號)、kind / status 在值域、mechanism 為字串、已審定者附 decision 物件
@@ -492,7 +498,7 @@ export let makeGovernance = (rsi) => {
         if (!isBoolean(accept) || !str(why)) { throw new Error('governance.decide: 須給 accept(布林)與 why(審定理由)') }
         let led = ledger()
         let it = led.items.find((x) => x.id === id)
-        if (!it) { throw new Error(`governance.decide: 提案帳無此筆 ${id}`) }
+        if (!it) { throw new Error('governance.decide: 提案帳無此筆') }
         if (it.status !== 'pending') { throw new Error(`governance.decide: 提案 ${id} 已審定(${it.status})`) }
         let at = nowIso()
         let byS = str(by) || 'controller'
@@ -514,7 +520,7 @@ export let makeGovernance = (rsi) => {
             }
             if (it.kind === 'layer') { return { id: str(get(layer, 'id')) || forceId || nextLayerId(applyArmExtensions(rsi.baseCatalog, exts)), title: str(get(layer, 'title')) || it.title } }
             if (it.kind === 'revise') {
-                if (isPlainObject(arm) && !isNil(arm.id) && arm.id !== it.arm) { throw new Error(`governance.decide: 修訂之 arm.id 須同所指之臂 ${it.arm}`) }
+                if (isPlainObject(arm) && !isNil(arm.id) && arm.id !== it.arm) { throw new Error('governance.decide: 修訂之 arm.id 須同提案所指之臂') }
                 let p = isPlainObject(arm) ? omitBy(omit(arm, ['id']), isUndefined) : {}
                 if (!isNil(p.realize)) { p.realize = fillId(p.realize, it.arm) }
                 return { op: 'revise', id: it.arm, patch: p }

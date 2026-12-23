@@ -14,6 +14,14 @@ describe('core/slots:全域 worker 槽位(跨 session 計數信號量)', functio
     after(() => { t.cleanup() })
 
     it('pidAlive:自己活著、不存在之 pid 為死', () => { assert(pidAlive(process.pid)); assert(!pidAlive(999999)) })
+    //置於最前:want / max 之讀取改壞時, 此案不等待即轉紅(其後各案之 acquireSlots 會同步等到逾時)
+    it('SL00 不等待之取得:want 3、max 4 ⇒ 得 3 格;皆未給 ⇒ 得 1 格、上限記 8', () => {
+        let dir = path.join(t.dir, 'sl00'), dirD = path.join(t.dir, 'sl00-dflt')
+        let h = tryAcquireSlots(dir, { want: 3, max: 4 }), hD = tryAcquireSlots(dirD)
+        assert.deepStrictEqual([h.length, hD.length], [3, 1])
+        assert.deepStrictEqual([dir, dirD].map((d) => fs.readFileSync(path.join(d, '.max'), 'utf8')), ['4', '8'])
+        releaseSlots(h); releaseSlots(hD)
+    })
     it('同程序:max 4, 先取 3 再要 3 只得 1;釋放後歸零', () => {
         let dir = path.join(t.dir, 'a')
         let a = acquireSlots(dir, { want: 3, max: 4 })
@@ -71,8 +79,101 @@ describe('core/slots:全域 worker 槽位(跨 session 計數信號量)', functio
         releaseSlots(h)
         assert(fs.existsSync(path.join(dir, 's0')), '他方之槽保留')
         fs.rmSync(path.join(dir, 's0'), { recursive: true, force: true })
-        assert.throws(() => acquireSlots(dir, { want: NaN, max: 4, timeoutMs: 100 }), /want/)
-        assert.throws(() => tryAcquireSlots(dir, { want: 1, max: NaN }), /max/)
+        assert.throws(() => acquireSlots(dir, { want: NaN, max: 4, timeoutMs: 100 }), { message: 'invalid opt.want: must be a non-negative integer' })
+        assert.throws(() => tryAcquireSlots(dir, { want: 1, max: NaN }), { message: 'invalid opt.max: must be a positive integer' })
+    })
+
+    //取槽上限(want、max 寫入 <槽位夾>/.max 而影響其他行程):給了而無效即拒, 不退回預設;規則帳本 REC-25〈共用上限〉
+    //  SL00(檔首)want / max 明給與未給皆生效, 不等待
+    //  SL01 want / max 給了而無效 ⇒ 拋固定訊息、不含給入值、槽位夾未建;兩者皆無效時先報 want
+    //  SL02 數字字串取轉換後之值;null = 未給(want 1、max 8)
+    //  SL03 opt 給了而非一般物件 ⇒ 拋錯、槽位夾未建
+    //  SL04 opt 未給、空物件、無原型物件 ⇒ 預設;want 0 不取而仍記上限;minWant、timeoutMs 無效仍取預設(行為保持)
+    //  SL05 .max 檔只採正整數, 其餘視為無紀錄;與現存最大槽號 + 1 取大
+    const FNS = [['acquireSlots', acquireSlots], ['tryAcquireSlots', tryAcquireSlots]]
+    const MARK = 'zzMARKzz'
+    let withThrowingGetter = (key) => Object.defineProperty({}, key, { enumerable: true, get() { throw new Error(MARK) } })
+    let thrownBy = (fn) => { try { fn() } catch (e) { return e } return null }
+
+    it('SL01 want / max 給了而無效 ⇒ 拋固定訊息(不含給入值)且槽位夾未建;兩者皆無效時先報 want', () => {
+        let bads = [NaN, '', MARK, 1.5, -1, true, Infinity, 1e20, { [MARK]: 1 }, Symbol(MARK)]
+        for (let [name, fn] of FNS) {
+            for (let [key, list, msg] of [['want', bads, 'invalid opt.want: must be a non-negative integer'], ['max', [...bads, 0], 'invalid opt.max: must be a positive integer']]) {
+                for (let [i, bad] of list.entries()) {
+                    let dir = path.join(t.dir, `sl01-${name}-${key}-${i}`)
+                    let e = thrownBy(() => fn(dir, { [key]: bad, timeoutMs: 100 }))
+                    assert.ok(e instanceof Error, `${name} ${key} 第 ${i} 值須拋錯`)
+                    assert.strictEqual(e.message, msg, `${name} ${key} 第 ${i} 值`)
+                    assert.ok(!fs.existsSync(dir), `${name} ${key} 第 ${i} 值:槽位夾未建`)
+                }
+                let dirG = path.join(t.dir, `sl01-${name}-${key}-getter`)
+                assert.throws(() => fn(dirG, withThrowingGetter(key)), { message: msg }, `${name} ${key} 為拋錯之存取器`)
+                assert.ok(!fs.existsSync(dirG))
+            }
+            assert.throws(() => fn(path.join(t.dir, `sl01-${name}-both`), { want: 'x', max: 'x' }), { message: 'invalid opt.want: must be a non-negative integer' })
+        }
+    })
+    it('SL02 want / max 收數字字串並用轉換後之值;null = 未給(want 1、max 8)', () => {
+        for (let [name, fn] of FNS) {
+            let dir = path.join(t.dir, `sl02-${name}`)
+            let h = fn(dir, { want: '2', max: ' 3 ' })
+            assert.strictEqual(h.length, 2, name)
+            assert.strictEqual(fs.readFileSync(path.join(dir, '.max'), 'utf8'), '3', name)
+            releaseSlots(h)
+            let dirN = path.join(t.dir, `sl02-${name}-null`)
+            let hN = fn(dirN, { want: null, max: null })
+            assert.strictEqual(hN.length, 1, name)
+            assert.strictEqual(fs.readFileSync(path.join(dirN, '.max'), 'utf8'), '8', name)
+            releaseSlots(hN)
+        }
+    })
+    it('SL03 opt 給了而非一般物件(陣列、字串、數字、函數、Map、類別實例、繼承而得之物件)⇒ 拋錯且槽位夾未建', () => {
+        class Opt { constructor() { this.want = 2 } }
+        let bads = [[], 'x', 5, () => {}, new Map(), new Opt(), Object.create({ want: 2 })]
+        for (let [name, fn] of FNS) {
+            for (let [i, bad] of bads.entries()) {
+                let dir = path.join(t.dir, `sl03-${name}-${i}`)
+                assert.throws(() => fn(dir, bad), { message: 'invalid opt: must be a readable object' }, `${name} 第 ${i} 值`)
+                assert.ok(!fs.existsSync(dir), `${name} 第 ${i} 值:槽位夾未建`)
+            }
+        }
+    })
+    it('SL04 opt 未給、null、空物件、無原型物件 ⇒ 取 1 格、上限記 8;want 0 / -0 不取而仍記上限;minWant、timeoutMs 無效仍取預設(行為保持)', () => {
+        for (let [name, fn] of FNS) {
+            for (let [i, opt] of [undefined, null, {}, Object.create(null)].entries()) {
+                let dir = path.join(t.dir, `sl04-${name}-${i}`)
+                let h = fn(dir, opt)
+                assert.deepStrictEqual([h.length, fs.readFileSync(path.join(dir, '.max'), 'utf8')], [1, '8'], `${name} 第 ${i} 值`)
+                releaseSlots(h)
+            }
+            for (let [i, want] of [0, -0].entries()) {
+                let dir = path.join(t.dir, `sl04-${name}-zero-${i}`)
+                assert.deepStrictEqual(fn(dir, { want, max: 5 }), [], name)
+                assert.strictEqual(fs.readFileSync(path.join(dir, '.max'), 'utf8'), '5', name)
+            }
+        }
+        let dirM = path.join(t.dir, 'sl04-minWant')
+        let h = acquireSlots(dirM, { want: 2, max: 2, minWant: 'x', timeoutMs: 'x' })
+        assert.strictEqual(h.length, 2, 'minWant、timeoutMs 無效 ⇒ 預設, 照常取得')
+        releaseSlots(h)
+    })
+    it('SL05 .max 檔只採正整數(十進位寫法、頭尾空白與 BOM 可), 其餘視為無紀錄;與現存最大槽號 + 1 取大', () => {
+        let dir = path.join(t.dir, 'sl05')
+        fs.mkdirSync(dir)
+        let cases = [
+            ['3', 3], [' 5\n', 5], ['1e2', 100], ['\ufeff6', 6], ['1', 1],
+            ['3.5', 8], ['0x10', 8], ['1e20', 8], ['12345678901234567890', 8],
+            ['', 8], ['abc', 8], ['-1', 8], ['0', 8], ['Infinity', 8], ['3\n4', 8],
+        ]
+        for (let [text, want] of cases) {
+            fs.writeFileSync(path.join(dir, '.max'), text)
+            assert.strictEqual(maxOfDir(dir), want, JSON.stringify(text))
+        }
+        fs.writeFileSync(path.join(dir, '.max'), '3.5')
+        fs.mkdirSync(path.join(dir, 's8'))
+        assert.strictEqual(maxOfDir(dir), 9, '無紀錄而有 s8 ⇒ 9')
+        fs.writeFileSync(path.join(dir, '.max'), '3')
+        assert.strictEqual(maxOfDir(dir), 9, '紀錄 3 而有 s8 ⇒ 取大')
     })
     it('上限記錄(2026-09-25;某次回報):取槽記 .max, CLI 未帶 --max 時據之顯示與回收(s8 / s9 可見);無記錄時取現存最大槽號 + 1 與 8 之大者', async function () {
         this.timeout(30000)

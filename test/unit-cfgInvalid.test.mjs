@@ -35,13 +35,13 @@ import { makeTmp, FD_TEST } from './tools/tmpdir.mjs'
 //  CI03 runJobs 之 tag:須為 jobs 夾之下層;無效 ⇒ 拋錯(他 tag 之夾不動);未給 ⇒ 預設
 //  CI04 expandMs:無效 ⇒ 5000
 //  CI05 workers:無效 ⇒ 4(不得靜默一個 job 都不跑)
-//  CI06 slots.timeoutMs:無效 ⇒ 1 小時(不立即逾時);slots.max 無效 ⇒ 8, 數字字串照其值
+//  CI06 slots.timeoutMs:無效 ⇒ 1 小時(不立即逾時);slots.max 之有效值(下界 1、數字字串)與 null 可執行, .max 記其值 / 8(無效值見 CI42)
 //  CI07 acquireSlots 之 minWant / waitLogMs;slots 狀態函數之 max
 //  CI08 claims.staleMs / reclaimStale 之 opt.staleMs:無效 ⇒ 拋錯且認領不動;null ⇒ 2 小時
 //  CI09 withLock:staleMs 無效 ⇒ 拋錯(不回收殘鎖、不建鎖夾);timeoutMs / waitLogMs 無效 ⇒ 120000 / 10000
 //  CI10 heartbeatStaleMs:無效 ⇒ 拋錯;null / 未給 ⇒ 2 小時
 //  CI11 frontier.maxRetries:無效 ⇒ 2
-//  CI12 budget 之鍵:無效 ⇒ DEFAULT_BUDGET;數字字串照其值;explore 之覆寫無效 ⇒ 實例預算
+//  CI12 budget 之鍵(maxGlobalWorkers 除外, 見 CI43):無效 ⇒ DEFAULT_BUDGET;數字字串照其值;explore 之覆寫無效 ⇒ 實例預算
 //  CI13 extractTurning 之 minGain / topParents / maxProposals:未給(含 undefined)= 預設;explore 未給 cfg.turning 亦同
 //  CI14 generation.escalateRounds、policyDev.minRounds 無效 ⇒ 預設;generation.ttlMs / heartbeatStaleMs、policyDev.ttlMs 無效 ⇒ 拋錯且標記不動
 //  CI15 accept 之 margin / floor、simulate / evaluatePolicy 之模擬鍵
@@ -70,6 +70,9 @@ import { makeTmp, FD_TEST } from './tools/tmpdir.mjs'
 //  CI28 cfg 之 claims / generation / policyDev / runner 節非一般物件 ⇒ createRsi 組裝期拒絕
 //  CI07b acquireSlots 之 want / max / minWant 預設與下界;reclaimDeadSlots / slotsStatus 之下界;maxOfDir 之無記錄上限
 //  CI41 runnerOpt() 之 slots:dir / max / timeoutMs(不帶 staleMs)
+//  CI42 runJobs 之 slots.max(寫入共用紀錄之上限):給了而無效 ⇒ 三路徑(spawn、inProcess、空 job)皆 reject, 工作夾與槽位夾皆未建
+//  CI43 cfg.budget.maxGlobalWorkers(經 runnerOpt() 成為 slots.max)與 cfg.budget 節本身:給了而無效 ⇒ createRsi 組裝期拒絕(不建狀態根)
+//  CI44 cfg.budget 之有效值、null、未給照收;其他預算鍵無效仍取預設(行為保持)
 //  起子程序或等持有者之案(CI27、CI03、CI04、CI06、CI07、CI09 系)置檔尾:快案先跑, --bail 可早停
 const TOY = path.join(FD_TEST, 'tools', 'toy.mjs')
 let P = (x, y) => ({ kind: 'point', x, y })
@@ -319,8 +322,10 @@ describe('設定鍵之無效值處置', function () {
 
     it('CI12 budget 之鍵無效 ⇒ 預設;數字字串照其值;explore 之覆寫無效 ⇒ 實例預算', async () => {
         let mk = (name, budget) => createRsi({ root: dirs(name), domain: toy.makeDomain(), budget }).init()
-        let bad = mk('ci12a', { arms: 'abc', novelty: -1, global: null, workers: 0, maxGlobalWorkers: NaN, rounds: 1.5 })
+        let bad = mk('ci12a', { arms: 'abc', novelty: -1, global: null, workers: 0, rounds: 1.5 })
         assert.deepStrictEqual(_.pick(bad.budget, ['arms', 'novelty', 'global', 'workers', 'maxGlobalWorkers', 'rounds']), { arms: 8, novelty: 2, global: 0, workers: 4, maxGlobalWorkers: 8, rounds: 5 })
+        //maxGlobalWorkers 寫入共用紀錄 ⇒ 不在「無效 ⇒ 預設」之列(CI43)
+        assert.throws(() => mk('ci12n', { arms: 3, maxGlobalWorkers: NaN }), { message: 'createRsi: invalid cfg.budget.maxGlobalWorkers: must be a positive integer' })
         let undef = mk('ci12b', { arms: undefined, novelty: undefined })
         assert.deepStrictEqual(_.pick(undef.budget, ['arms', 'novelty']), { arms: 8, novelty: 2 })
         let str = mk('ci12c', { arms: '3', novelty: '0', workers: '2', maxGlobalWorkers: '3', extra: 'keep' })
@@ -1337,7 +1342,7 @@ describe('設定鍵之無效值處置', function () {
         assert.deepStrictEqual(await run('big', { expandMs: 2 ** 31 }), [5000], 'expandMs 逾計時器上限 ⇒ 5000')
     })
 
-    it('CI06 slots.timeoutMs 無效 ⇒ 不立即逾時;slots.max 無效 ⇒ 8, 數字字串照其值', async () => {
+    it('CI06 slots.timeoutMs 無效 ⇒ 不立即逾時;slots.max 之有效值(下界 1、數字字串)與 null 可執行, .max 記 1、2、8', async () => {
         let jobs = [{ id: 'a', spec: P(1, 1) }]
         for (let [i, v] of [-1, -100].entries()) {
             let dir = path.join(t.dir, `ci06_${i}`, 'slots')
@@ -1348,9 +1353,11 @@ describe('設定鍵之無效值處置', function () {
             }
             finally { await h.done }
         }
-        for (let [i, v] of ['abc', '2', 0, -1, null, 1.5].entries()) {
-            let r = await runJobs(jobs, { mode: 'spawn', evaluatorModule: TOY, workers: 1, tmpDir: path.join(t.dir, `ci06max_${i}`, 'tmp'), slots: { dir: path.join(t.dir, `ci06max_${i}`, 'slots'), max: v } })
+        for (let [i, [v, rec]] of [[1, '1'], ['2', '2'], [null, '8']].entries()) {
+            let dir = path.join(t.dir, `ci06max_${i}`, 'slots')
+            let r = await runJobs(jobs, { mode: 'spawn', evaluatorModule: TOY, workers: 1, tmpDir: path.join(t.dir, `ci06max_${i}`, 'tmp'), slots: { dir, max: v } })
             assert.strictEqual(r.results.get('a').ok, true, `slots.max=${JSON.stringify(v)}`)
+            assert.strictEqual(fs.readFileSync(path.join(dir, '.max'), 'utf8'), rec, `slots.max=${JSON.stringify(v)} 之 .max`)
         }
         //起跑即依所求取槽(want):補槽計時器 60 秒內不觸發, 2 格皆於起跑時取得
         let two = [{ id: 'a', spec: P(1, 1) }, { id: 'b', spec: P(2, 2) }]
@@ -1590,11 +1597,10 @@ describe('設定鍵之無效值處置', function () {
             mkDead()
             assert.strictEqual(reclaimDeadSlots(dead, o), 2, n)
         }
-        //acquireSlots:want / max 照解構(繼承者仍讀), minWant / timeoutMs 只讀自有屬性 ⇒ 要 2 僅 1 格時取 1 格(讀到 minWant 2 即逾時拋錯)
+        //acquireSlots:max 寫入共用紀錄 ⇒ opt 給了而非一般物件即拒(不同於上列只讀之函數), 先於建槽位夾
         let da = dirs('ci39c')
-        let got = acquireSlots(da, new Plain({ want: 2, max: 1, minWant: 2, timeoutMs: 100 }))
-        assert.strictEqual(got.length, 1)
-        releaseSlots(got)
+        assert.throws(() => acquireSlots(da, new Plain({ want: 2, max: 1, minWant: 2, timeoutMs: 100 })), { message: 'invalid opt: must be a readable object' })
+        assert.strictEqual(fs.existsSync(da), false, '槽位夾未建')
         //轉折點(拋錯之存取器:opt 之展開本即讀取而拋, 與改前同, 不列)
         let reg = makeRegistry({ operators: toy.operators, validateSpec: toy.validateSpec, familyRank: toy.familyRank })
         let N = (id, spec, S, parent = 'root', op = null) => ({ id, parent, round: 1, status: 'executed', spec, specHash: specHash(spec), origin: { operator: op }, aliasOf: null, score: { S, ladder: 1 } })
@@ -1669,7 +1675,7 @@ describe('設定鍵之無效值處置', function () {
             inUse: [warn('opt', 'max', NI, 8)],
             reclaim: [warn('opt', 'max', NI, 8)],
             status: [warn('opt', 'max', NI, 8), warn('opt', 'staleMs', NN, 21600000)],
-            runJobs: [warn('opt', 'workers', PI, 4), warn('opt', 'expandMs', 'a positive timer value', 5000), warn('opt.slots', 'max', PI, 8), warn('opt.slots', 'timeoutMs', PN, 3600000)],
+            runJobs: [warn('opt', 'workers', PI, 4), warn('opt', 'expandMs', 'a positive timer value', 5000), warn('opt.slots', 'timeoutMs', PN, 3600000)],
             rest: [
                 warn('cfg.generation', 'escalateRounds', NI, 3), warn('cfg.policyDev', 'minRounds', NI, 3), warn('cfg.arms.defaults', 'maxCompose', NI, 64),
                 warn('opt', 'minGain', NN, 0.05), warn('opt', 'topParents', NI, 6), warn('opt', 'maxProposals', NI, 10),
@@ -1697,5 +1703,56 @@ describe('設定鍵之無效值處置', function () {
         assert.deepStrictEqual(a.runnerOpt().slots, { dir: a.paths.slots, max: a.budget.maxGlobalWorkers, timeoutMs: 3600000 })
         let b = createRsi({ root: dirs('ci41b'), domain: toy.makeDomain(), budget: { maxGlobalWorkers: 3 }, slots: { timeoutMs: 1234, staleMs: 5 } })
         assert.deepStrictEqual(b.runnerOpt().slots, { dir: b.paths.slots, max: 3, timeoutMs: 1234 })
+    })
+
+    it('CI42 runJobs 之 slots.max 給了而無效 ⇒ spawn、inProcess、空 job 三路徑皆 reject 固定訊息, 工作夾與槽位夾皆未建、評估器未呼叫', async () => {
+        let jobs = [{ id: 'a', spec: P(1, 1) }]
+        let nEval = 0
+        let paths3 = [
+            ['spawn', jobs, { mode: 'spawn', evaluatorModule: TOY }],
+            ['inProcess', jobs, { mode: 'inProcess', evaluate: async () => { nEval++; return {} } }],
+            ['空 job', [], { mode: 'spawn', evaluatorModule: TOY }],
+        ]
+        let withGetter = Object.defineProperty({}, 'max', { enumerable: true, get() { throw new Error('boom') } })
+        for (let [i, [name, js, o]] of paths3.entries()) {
+            for (let [k, bad] of [{ max: 'abc' }, { max: 0 }, { max: -1 }, { max: 1.5 }, { max: 1e20 }, { max: '' }, { max: true }, withGetter].entries()) {
+                let fd = path.join(t.dir, `ci42_${i}_${k}`)
+                let slots = Object.defineProperties({ dir: path.join(fd, 'slots') }, Object.getOwnPropertyDescriptors(bad))
+                await assert.rejects(() => runJobs(js, { ...o, workers: 1, tmpDir: path.join(fd, 'tmp'), slots }), { message: 'invalid opt.slots.max: must be a positive integer' }, `${name} 第 ${k} 值`)
+                assert.strictEqual(fs.existsSync(fd), false, `${name} 第 ${k} 值:工作夾與槽位夾皆未建`)
+            }
+        }
+        assert.strictEqual(nEval, 0, '評估器未呼叫')
+        //未給 slots 者不檢
+        let r = await runJobs(jobs, { mode: 'inProcess', evaluate: async () => ({ v: 1 }) })
+        assert.strictEqual(r.results.get('a').ok, true)
+    })
+
+    it('CI43 cfg.budget.maxGlobalWorkers 或 cfg.budget 節本身給了而無效 ⇒ createRsi 組裝期拒絕(固定訊息、不建狀態根);checkCfg 列為 fatal', () => {
+        let domain = toy.makeDomain()
+        let n = 0
+        let refuse = (budget, key, msg, label) => {
+            let root = dirs(`ci43_${n++}`)
+            assert.throws(() => createRsi({ root, domain, budget }), { message: msg }, label)
+            assert.strictEqual(fs.existsSync(root), false, `${label}:拒絕先於建立狀態根`)
+            assert.deepStrictEqual(checkCfg({ budget }).notes, [{ key, msg, fatal: true }], label)
+        }
+        for (let v of ['abc', 0, -1, 1.5, 1e20, NaN, Infinity]) {
+            refuse({ maxGlobalWorkers: v }, 'cfg.budget.maxGlobalWorkers', 'createRsi: invalid cfg.budget.maxGlobalWorkers: must be a positive integer', `maxGlobalWorkers=${String(v)}`)
+        }
+        for (let [i, v] of [[], 'x', 5, new Plain({ maxGlobalWorkers: 3 })].entries()) {
+            refuse(v, 'cfg.budget', 'createRsi: invalid cfg.budget: must be a readable object', `budget 第 ${i} 值`)
+        }
+    })
+
+    it('CI44 cfg.budget 之 maxGlobalWorkers 為數字字串照其值, null / 未給 ⇒ 8;其他預算鍵無效仍取預設(行為保持)', () => {
+        let domain = toy.makeDomain()
+        for (let [i, [budget, want]] of [[{ maxGlobalWorkers: '3' }, 3], [{ maxGlobalWorkers: 1 }, 1], [{ maxGlobalWorkers: null }, 8], [null, 8], [undefined, 8], [{}, 8], [{ arms: 'abc' }, 8]].entries()) {
+            let rsi = createRsi({ root: dirs(`ci44_${i}`), domain, budget })
+            assert.strictEqual(rsi.budget.maxGlobalWorkers, want, `第 ${i} 值`)
+            assert.strictEqual(rsi.runnerOpt().slots.max, want, `第 ${i} 值之 slots.max`)
+            assert.strictEqual(rsi.budget.arms, 8, `第 ${i} 值之 arms`)
+            assert.deepStrictEqual(checkCfg({ budget }).notes, [], `第 ${i} 值`)
+        }
     })
 })

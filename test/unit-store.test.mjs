@@ -1,9 +1,12 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import util from 'util'
+import zlib from 'zlib'
 import { spawn } from 'child_process'
 import _ from 'lodash-es'
 import { makePaths } from '../src/core/paths.mjs'
+import { createRsi } from '../src/index.mjs'
 import { makeStore, STATUS } from '../src/tree/store.mjs'
 import { makeNode } from '../src/tree/node.mjs'
 import { makeDomain } from './tools/toy.mjs'
@@ -122,6 +125,127 @@ describe('tree/store:節點 / 認領 / 回收 / 前緣 / lore', function () {
         store.appendLore({ feature: 'f', verdict: 'v' }); store.appendLore({ feature: 'g' })
         assert.equal(store.listLore().length, 2)
         assert(store.listLore()[0].addedAt)
+    })
+    //收集寫到 stderr 之行(同步)
+    let captureStderr = (fn) => {
+        let orig = fs.writeSync
+        let lines = []
+        fs.writeSync = (fd, s, ...rest) => { if (fd === 2) { lines.push(String(s)); return String(s).length } return orig.call(fs, fd, s, ...rest) }
+        try { fn() }
+        finally { fs.writeSync = orig }
+        return lines
+    }
+    it('ST04 lore 檔尾為前次追加中斷之半列 ⇒ 附寫前移除(stderr 恰一行而不含內容), 其後皆可讀;檔尾為完整列而缺換行 ⇒ 不截、補換行;檔尾正常 ⇒ 不動、無訊息(REC-02)', () => {
+        const MARK = 'zzMARKzz'
+        let mk = (name, text) => {
+            let p = makePaths(path.join(t.dir, name))
+            p.ensure()
+            if (text !== null) { fs.writeFileSync(p.lore, text) }
+            return { p, s: makeStore({ paths: p, domain }) }
+        }
+        let feats = (s) => s.listLore().map((r) => r.feature)
+        //半列(內容帶標記;另一案切在中文字之位元組中間)
+        let full = Buffer.from(`{"feature":"a"}\n{"feature":"${MARK}中`, 'utf8')
+        for (let [i, tail] of [full, full.subarray(0, full.length - 1)].entries()) {
+            let { p, s } = mk(`lore_torn_${i}`, tail)
+            let lines = captureStderr(() => { s.appendLore({ feature: 'b' }); s.appendLore({ feature: 'c' }) })
+            assert.deepStrictEqual(feats(s), ['a', 'b', 'c'], `第 ${i} 案`)
+            assert.strictEqual(fs.readFileSync(p.lore, 'utf8').split('\n').length, 4, `第 ${i} 案:三列而無殘列`)
+            assert.strictEqual(lines.length, 1, lines.join(''))
+            assert.ok(lines[0].endsWith(`${p.lore}:檔尾殘列(前次追加中斷)已移除\n`) && !lines[0].includes(MARK), lines[0])
+        }
+        //全檔只有半列 ⇒ 截為空檔後附寫
+        let only = mk('lore_only', '{"feature":')
+        assert.strictEqual(captureStderr(() => only.s.appendLore({ feature: 'b' })).length, 1)
+        assert.deepStrictEqual(feats(only.s), ['b'])
+        //完整列而缺換行 ⇒ 該列保留
+        let noEol = mk('lore_noeol', '{"feature":"a"}\n{"feature":"z"}')
+        assert.deepStrictEqual(captureStderr(() => { noEol.s.appendLore({ feature: 'b' }); noEol.s.appendLore({ feature: 'c' }) }), [])
+        assert.deepStrictEqual(feats(noEol.s), ['a', 'z', 'b', 'c'])
+        //正常與無檔
+        let good = mk('lore_good', '{"feature":"a"}\n')
+        assert.deepStrictEqual(captureStderr(() => good.s.appendLore({ feature: 'b' })), [])
+        assert.ok(fs.readFileSync(good.p.lore, 'utf8').startsWith('{"feature":"a"}\n{"feature":"b"'), '不多空行')
+        let none = mk('lore_none', null)
+        assert.deepStrictEqual(captureStderr(() => none.s.appendLore({ feature: 'b' })), [])
+        assert.deepStrictEqual(feats(none.s), ['b'])
+        //狀態根之夾尚未建 ⇒ 先建(ensure 之各夾)再附寫;寫入在 lore 鎖內(與樹鎖無關);回傳所寫之列
+        let pNew = makePaths(path.join(t.dir, 'lore_new')), sNew = makeStore({ paths: pNew, domain }), locks = null
+        let got = sNew.appendLore({ get feature() { locks = fs.readdirSync(pNew.tree).filter((n) => n.startsWith('.lock')); return 'b' } })
+        assert.ok(fs.existsSync(pNew.nodes) && fs.existsSync(pNew.candidates), 'ensure 之各夾')
+        assert.deepStrictEqual(locks, ['.lock_lore'])
+        assert.deepStrictEqual(sNew.listLore(), [got])
+        assert.strictEqual(got.feature, 'b')
+    })
+    it('ST05 setEvidence、updateNode、claimFrontier、releaseFrontier 之訊息不含給入值(全等);非此認領者之訊息只列該列所記之認領者', () => {
+        const MARK = 'zzMARKzz'
+        let rsi = createRsi({ root: path.join(t.dir, 'noecho'), domain: makeDomain() }).init()
+        assert.throws(() => rsi.setEvidence(MARK, { mech: true }, { ref: 'x' }), { message: 'setEvidence: 無此節點' })
+        let s = rsi.store
+        s.claimNodes([{ id: 'n1', spec: P(1, 1) }], { round: 1, by: 'me' })
+        assert.throws(() => s.updateNode('n1', (n) => ({ ...n, id: MARK })), { message: 'updateNode: fn 不得改 id' })
+        s.pushFrontier([{ specHash: 'f1', spec: P(9, 9) }])
+        assert.deepStrictEqual(s.claimFrontier(MARK, 'A'), { ok: false, why: '找不到此前緣條目' })
+        assert.deepStrictEqual(s.releaseFrontier(MARK, 'A', 'proposed'), { ok: false, why: '找不到此前緣條目' })
+        assert.deepStrictEqual(s.releaseFrontier('f1', MARK, 'proposed'), { ok: false, why: '非此認領者所認領(claimBy -)' })
+        assert.ok(s.claimFrontier('f1', 'A').ok)
+        assert.deepStrictEqual(s.releaseFrontier('f1', MARK, 'proposed'), { ok: false, why: '非此認領者所認領(claimBy A)' })
+    })
+    it('ST06 lore.jsonl 只有一列、帶 BOM 且缺結尾換行 ⇒ 附寫後該列仍在, 檔首之 BOM 照留;檔尾只有空白者附寫後可讀(規則帳本 REC-02)', () => {
+        let mk = (name, text) => {
+            let p = makePaths(path.join(t.dir, name))
+            p.ensure()
+            fs.writeFileSync(p.lore, text)
+            return { p, s: makeStore({ paths: p, domain }) }
+        }
+        let { p, s } = mk('lore_bom', '\ufeff{"feature":"甲"}')
+        assert.deepStrictEqual(s.listLore(), [{ feature: '甲' }])
+        let got = s.appendLore({ feature: '乙' })
+        assert.deepStrictEqual(s.listLore(), [{ feature: '甲' }, got])
+        assert.strictEqual(fs.readFileSync(p.lore, 'utf8'), `\ufeff{"feature":"甲"}\n${JSON.stringify(got)}\n`)
+        let w = mk('lore_blank', '{"feature":"甲"}\n \t')
+        let g2 = w.s.appendLore({ feature: '乙' })
+        assert.deepStrictEqual(w.s.listLore(), [{ feature: '甲' }, g2])
+    })
+    it('ST07 節點檔毀損 ⇒ 「<檔> 解壓失敗」與「<檔> 非 JSON」可分, 不含內容與 cause(getNode、loadNodes、updateNode);系統錯誤拋出原錯', () => {
+        const MARK = 'zzMARKzz'
+        let p = makePaths(path.join(t.dir, 'badnode')); p.ensure()
+        let s = makeStore({ paths: p, domain })
+        s.putNode(makeNode({ id: 'b1', spec: P(1, 1), status: 'executed' }, domain))
+        let fp = path.join(p.nodes, 'b1.json.gz')
+        let good = fs.readFileSync(fp)
+        for (let [name, buf, what] of [
+            ['非 gzip', Buffer.from(MARK), '解壓失敗'], ['截斷之 gzip', good.subarray(0, good.length - 12), '解壓失敗'], ['空檔', Buffer.alloc(0), '解壓失敗'],
+            ['解壓後非 JSON', zlib.gzipSync(`{"id": ${MARK}`), '非 JSON'], ['解壓後為空', zlib.gzipSync(''), '非 JSON'],
+        ]) {
+            fs.writeFileSync(fp, buf)
+            for (let [via, f] of [['getNode', () => s.getNode('b1')], ['loadNodes', () => s.loadNodes()], ['updateNode', () => s.updateNode('b1', (n) => n)]]) {
+                assert.throws(f, (e) => {
+                    assert.strictEqual(e.message, `${fp} ${what}`, `${name} ${via}`)
+                    assert.ok(!Object.hasOwn(e, 'cause') && !util.inspect(e).includes(MARK), `${name} ${via}:${util.inspect(e)}`)
+                    return true
+                })
+            }
+            assert.ok(fs.readFileSync(fp).equals(buf), `${name}:節點檔不變`)
+        }
+        assert.ok(!fs.existsSync(path.join(p.tree, '.lock_tree')), '拋錯後鎖已釋放')
+        fs.writeFileSync(fp, good)
+        let orig = fs.readFileSync
+        let busy = Object.assign(new Error('EBUSY: injected'), { code: 'EBUSY' })
+        fs.readFileSync = function (f, ...rest) {
+            if (f === fp) {
+                throw busy
+            }
+            return orig.call(this, f, ...rest)
+        }
+        try {
+            assert.throws(() => s.getNode('b1'), (e) => e === busy)
+        }
+        finally {
+            fs.readFileSync = orig
+        }
+        assert.strictEqual(s.getNode('b1').id, 'b1')
+        assert.strictEqual(s.getNode('none'), null)
     })
     it('併行 putNode(6 程序 × 5 節點)無遺失無重複', async function () {
         this.timeout(90000)

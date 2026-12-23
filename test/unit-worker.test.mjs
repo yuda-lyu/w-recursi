@@ -44,6 +44,18 @@ describe('eval/runner + eval/worker:子程序評估', function () {
         assert.equal(r.results.get('j1').raw.train, 12345)
         assert.equal(r.results.get('j2').ok, true); assert.notEqual(r.results.get('j2').raw.train, -1)
     })
+    it('續跑:out 檔尾為前次中斷之半列 ⇒ 該 job 重跑之結果列不與之黏接(ok, 非「worker 無結果」), 先前之好列照沿用', async function () {
+        this.timeout(60000)
+        let fd = path.join(t.dir, 'jobs', 'w2torn')
+        fs.mkdirSync(fd, { recursive: true })
+        let j1 = { id: 'j1', spec: P(1, 1) }, j2 = { id: 'j2', spec: P(2, 2) }
+        let fpOut = path.join(fd, 'out_w0.jsonl')
+        fs.writeFileSync(fpOut, `${JSON.stringify({ id: 'j1', key: jobKey(j1), ok: true, raw: { train: 12345 } })}\n${JSON.stringify({ id: 'j2', key: jobKey(j2), ok: true, raw: { train: 1 } }).slice(0, -8)}`)
+        let r = await runJobs([j1, j2], { mode: 'spawn', evaluatorModule: TOY, workers: 1, tmpDir: t.dir, tag: 'w2torn' })
+        assert.strictEqual(r.results.get('j1').raw.train, 12345, '好列照沿用')
+        assert.strictEqual(r.results.get('j2').ok, true, r.results.get('j2').error)
+        assert.deepStrictEqual(r.results.get('j2').raw, await toy.evaluate(j2.spec, null))
+    })
     it('同 tag 重複呼叫:舊列不污染新結果(同 id 換協定 / 換桶;不在本次之 id 不出現)', async function () {
         this.timeout(60000)
         let a = await runJobs([{ id: 'a', spec: P(1, 1) }, { id: 'b', spec: P(2, 2) }], { mode: 'spawn', evaluatorModule: TOY, workers: 2, tmpDir: t.dir, tag: 'w4' })

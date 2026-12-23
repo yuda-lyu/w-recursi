@@ -1,10 +1,12 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import util from 'util'
 import zlib from 'zlib'
 import { spawn, spawnSync } from 'child_process'
 import { pathToFileURL } from 'url'
 import { readJsonl, writeJsonl, writeJson, readJson, writeFileAtomic, atomicStats } from '../src/core/jsonl.mjs'
+import * as J from '../src/core/jsonl.mjs'
 import { makeTmp, FD_TEST, FD_PACK } from './tools/tmpdir.mjs'
 
 
@@ -194,5 +196,157 @@ describe('core/jsonl:原子寫檔(2026-09-24;某次實測重現之鎖外讀競�
         let lines = r.stderr.split(/\r?\n/).filter(Boolean)
         assert.equal(lines.length, 1, r.stderr)
         assert(lines[0].includes('略過非 JSON 之中間列 2 列') && lines[0].includes('第 2、4 列'), lines[0])
+    })
+    //檔尾缺換行之附寫(2026-12-24;規則帳本 REC-02):前次追加中斷之半列, 或外部寫入而缺換行之完整列 —— 直接附寫會與第一筆新列黏成一列而兩者皆失
+    //  以命名空間取用新匯出:修前版無此匯出者只有該案失敗
+    let rowsOf = (n) => [{ n: `${n}a` }, { n: `${n}b` }]
+    it('AT13 readJsonl 遇中間壞列 ⇒ 訊息全等「<檔> 第 N 列非 JSON」, 不含該列內容', () => {
+        const MARK = 'zzMARKzz'
+        let fp = path.join(t.dir, 'at13.jsonl')
+        fs.writeFileSync(fp, `{"a":1}\n${MARK}\n{"a":3}\n`)
+        assert.throws(() => readJsonl(fp), { message: `${fp} 第 2 列非 JSON` })
+    })
+    it('AT14 appendJsonl 於檔尾缺換行(完整列、半列、切在中文字中間)⇒ 先補換行:原有好列與新列全在', () => {
+        let half = Buffer.from('{"a":1}\n{"t":"中', 'utf8')
+        let cases = [
+            ['完整列', '{"a":1}\n{"a":2}', [{ a: 1 }, { a: 2 }], 0],
+            ['單一完整列', '{"a":1}', [{ a: 1 }], 0],
+            ['半列', '{"a":1}\n{"a":', [{ a: 1 }], 1],
+            ['中文字切半', half.subarray(0, half.length - 1), [{ a: 1 }], 1],
+        ]
+        for (let [i, [name, text, good, nBad]] of cases.entries()) {
+            let fp = path.join(t.dir, `at14_${i}.jsonl`)
+            fs.writeFileSync(fp, text)
+            for (let r of rowsOf(i)) { J.appendJsonl(fp, r) }
+            let bad = []
+            assert.deepStrictEqual(readJsonl(fp, { skipBad: true, onBad: (ls) => bad.push(...ls) }), [...good, ...rowsOf(i)], name)
+            assert.strictEqual(bad.length, nBad, `${name}:殘列自成一列`)
+            //附寫只補一個換行:原有位元組不變
+            let buf = fs.readFileSync(fp)
+            assert.ok(buf.subarray(0, Buffer.byteLength(text)).equals(Buffer.from(text)), `${name}:原有內容不變`)
+            assert.strictEqual(buf.subarray(Buffer.byteLength(text)).toString('utf8'), `\n${rowsOf(i).map((r) => JSON.stringify(r)).join('\n')}\n`, name)
+            if (nBad) { assert.throws(() => readJsonl(fp), { message: `${fp} 第 2 列非 JSON` }, `${name}:嚴格讀者報該列`) }
+        }
+    })
+    it('AT15 appendJsonl 於正常檔、空檔、無檔、CRLF 檔 ⇒ 位元組為原內容 + 新列, 不多空行(行為保持)', () => {
+        for (let [i, [name, text]] of [['正常', '{"a":1}\n'], ['空檔', ''], ['無檔', null], ['CRLF', '{"a":1}\r\n{"a":2}\r\n']].entries()) {
+            let fp = path.join(t.dir, `at15_${i}.jsonl`)
+            if (text !== null) { fs.writeFileSync(fp, text) }
+            for (let r of rowsOf(i)) { J.appendJsonl(fp, r) }
+            assert.strictEqual(fs.readFileSync(fp, 'utf8'), `${text ?? ''}${rowsOf(i).map((r) => JSON.stringify(r)).join('\n')}\n`, name)
+        }
+    })
+    it('AT16 appendLine / dropTornTail:讀不到檔尾(非檔案不存在)⇒ 拋出原錯而不附寫;dropTornTail 之回傳與截斷位置;不留開啟之檔', () => {
+        //檔存在而開不起來(注入:對該檔之 openSync 拋 EPERM)⇒ 不當成「不缺換行」而附寫
+        let fp = path.join(t.dir, 'at16.jsonl')
+        fs.writeFileSync(fp, '{"a":1}\n{"a":')
+        let orig = fs.openSync
+        fs.openSync = function (p, ...rest) { if (String(p) === fp && rest[0] === 'r') { throw Object.assign(new Error('EPERM: injected'), { code: 'EPERM' }) } return orig.call(this, p, ...rest) }
+        try { assert.throws(() => J.appendLine(fp, '{}'), (e) => e.code === 'EPERM') }
+        finally { fs.openSync = orig }
+        assert.strictEqual(fs.readFileSync(fp, 'utf8'), '{"a":1}\n{"a":')
+        //截斷位置以位元組計(前列含中文)
+        let fpT = path.join(t.dir, 'at16t.jsonl')
+        for (let [text, cut, after] of [
+            ['{"t":"中文"}\n{"t":"半', true, '{"t":"中文"}\n'], ['{"t":"中文"}\n{"t":1}', false, '{"t":"中文"}\n{"t":1}'],
+            ['{"t":', true, ''], ['{"t":1}\n', false, '{"t":1}\n'], ['', false, ''], ['{"t":1}\n\n{"t"', true, '{"t":1}\n\n'],
+        ]) {
+            fs.writeFileSync(fpT, text)
+            assert.strictEqual(J.dropTornTail(fpT), cut, JSON.stringify(text))
+            assert.strictEqual(fs.readFileSync(fpT, 'utf8'), after, JSON.stringify(text))
+        }
+        assert.strictEqual(J.dropTornTail(path.join(t.dir, 'at16-none.jsonl')), false)
+        assert.ok(!fs.existsSync(path.join(t.dir, 'at16-none.jsonl')), '無檔 ⇒ 不建')
+        //檔尾之檢查用畢即關檔
+        let opened = [], closed = [], oC = fs.closeSync
+        fs.openSync = function (...a) { let fd = orig.apply(this, a); opened.push(fd); return fd }
+        fs.closeSync = function (fd) { closed.push(fd); return oC.call(this, fd) }
+        try { J.appendLine(fpT, '{}') }
+        finally { fs.openSync = orig; fs.closeSync = oC }
+        assert.ok(opened.length > 0 && opened.every((fd) => closed.includes(fd)), JSON.stringify([opened, closed]))
+    })
+    //規則帳本 REC-02:只含空白之列視同空行;檔首之 BOM 不屬內容而不改寫原檔;內容毀損之訊息固定而不含內容
+    const B = '\ufeff'
+    it('AT17 檔尾只有空白或 Tab(缺換行)⇒ 附寫後仍可讀, 不成壞列;中間之空白列同空行, 列號以其餘之列計', () => {
+        for (let [i, tail] of [' ', '    ', '\t', ' \t ', '\r\n  ', '\n\t\n '].entries()) {
+            let fp = path.join(t.dir, `at17_${i}.jsonl`)
+            fs.writeFileSync(fp, `{"a":1}\n${tail}`)
+            assert.deepStrictEqual(readJsonl(fp), [{ a: 1 }], JSON.stringify(tail))
+            for (let r of rowsOf(i)) {
+                J.appendJsonl(fp, r)
+            }
+            let bad = []
+            assert.deepStrictEqual(readJsonl(fp), [{ a: 1 }, ...rowsOf(i)], `${JSON.stringify(tail)}:嚴格讀者可讀`)
+            assert.deepStrictEqual(readJsonl(fp, { skipBad: true, onBad: (ls) => bad.push(...ls) }), [{ a: 1 }, ...rowsOf(i)])
+            assert.deepStrictEqual(bad, [], '不計為壞列')
+        }
+        let fp = path.join(t.dir, 'at17.jsonl')
+        fs.writeFileSync(fp, '{"a":1}\n  \n\n{"a":\n{"a":2}\n')
+        assert.throws(() => readJsonl(fp), { message: `${fp} 第 2 列非 JSON` }, '真損壞之中間列仍拋錯')
+        fs.writeFileSync(fp, ' \n\t\n')
+        assert.deepStrictEqual(readJsonl(fp), [])
+    })
+    it('AT18 readJsonl 於檔首有 BOM 者:單列(缺換行)、多列、只有 BOM 皆可讀而原檔不變;只去一個, 檔中之 BOM 不去', () => {
+        let fp = path.join(t.dir, 'at18.jsonl')
+        for (let [text, want] of [
+            [`${B}{"a":1}`, [{ a: 1 }]], [`${B}{"a":1}\n`, [{ a: 1 }]], [`${B}{"a":1}\r\n{"a":2}\r\n`, [{ a: 1 }, { a: 2 }]],
+            [`${B}{"a":1}\n{"a":`, [{ a: 1 }]], [B, []], [`${B}\n{"a":2}\n`, [{ a: 2 }]],
+        ]) {
+            fs.writeFileSync(fp, text)
+            assert.deepStrictEqual(readJsonl(fp), want, JSON.stringify(text))
+            assert.strictEqual(fs.readFileSync(fp, 'utf8'), text, '原檔不變')
+        }
+        for (let [text, n] of [[`${B}${B}{"a":1}\n{"a":2}\n`, 1], [`{"a":1}\n${B}{"a":2}\n{"a":3}\n`, 2]]) {
+            fs.writeFileSync(fp, text)
+            assert.throws(() => readJsonl(fp), { message: `${fp} 第 ${n} 列非 JSON` }, JSON.stringify(text))
+        }
+    })
+    it('AT19 dropTornTail 於檔首有 BOM 者:單一完整列不截;半列截去而 BOM 保留, 其後附寫可讀;只有空白之尾段截去', () => {
+        let fp = path.join(t.dir, 'at19.jsonl')
+        for (let [text, cut, after] of [
+            [`${B}{"t":"甲"}`, false, `${B}{"t":"甲"}`], [`${B}{"t":"甲"}\n`, false, `${B}{"t":"甲"}\n`], [`${B}{"t":"甲"}\n{"t":1}`, false, `${B}{"t":"甲"}\n{"t":1}`],
+            [`${B}{"t":"甲`, true, B], [`${B}{"t":"甲"}\n{"t"`, true, `${B}{"t":"甲"}\n`], [B, false, B],
+            [`{"t":1}\n${B}{"t":2}`, true, '{"t":1}\n'], ['{"t":1}\n \t', true, '{"t":1}\n'], ['  ', true, ''],
+        ]) {
+            fs.writeFileSync(fp, text)
+            assert.strictEqual(J.dropTornTail(fp), cut, JSON.stringify(text))
+            assert.strictEqual(fs.readFileSync(fp, 'utf8'), after, JSON.stringify(text))
+            let rows = readJsonl(fp)
+            J.appendJsonl(fp, { z: 1 })
+            assert.deepStrictEqual(readJsonl(fp), [...rows, { z: 1 }], `${JSON.stringify(text)}:其後附寫可讀`)
+        }
+    })
+    it('AT20 readJson 之內容毀損 ⇒ 訊息全等「<檔> 非 JSON」而不帶原訊息與 cause;帶 BOM 者可讀;系統錯誤拋出原錯;檔不存在回預設值', () => {
+        const MARK = 'zzMARKzz'
+        let fp = path.join(t.dir, 'at20.json')
+        for (let text of [`{"k": ${MARK}`, MARK, '', '  ', `${B}${B}{}`]) {
+            fs.writeFileSync(fp, text)
+            assert.throws(() => readJson(fp), (e) => {
+                assert.strictEqual(e.message, `${fp} 非 JSON`, JSON.stringify(text))
+                assert.ok(!Object.hasOwn(e, 'cause'), '不帶 cause')
+                assert.ok(!util.inspect(e).includes(MARK), '印出之錯誤不含檔案內容')
+                return true
+            })
+        }
+        fs.writeFileSync(fp, `${B}{"k":"v"}`)
+        assert.deepStrictEqual(readJson(fp), { k: 'v' })
+        assert.strictEqual(fs.readFileSync(fp, 'utf8'), `${B}{"k":"v"}`, '原檔不變')
+        assert.strictEqual(readJson(path.join(t.dir, 'at20-none.json'), 'dflt'), 'dflt')
+        //資料夾、讀取時被占用 ⇒ 原錯(code 照帶)
+        assert.throws(() => readJson(t.dir), (e) => e.code === 'EISDIR')
+        let orig = fs.readFileSync
+        let busy = Object.assign(new Error('EBUSY: injected'), { code: 'EBUSY' })
+        fs.readFileSync = function (p, ...rest) {
+            if (p === fp) {
+                throw busy
+            }
+            return orig.call(this, p, ...rest)
+        }
+        try {
+            assert.throws(() => readJson(fp), (e) => e === busy)
+        }
+        finally {
+            fs.readFileSync = orig
+        }
     })
 })

@@ -151,7 +151,7 @@ export let readHeartbeat = (fdRound) => (fdRound ? readJsonSafe(path.join(fdRoun
  */
 export let readGenRequest = (paths) => {
     try { return readJson(paths.genRequest, null) }
-    catch (e) { try { fs.writeSync(2, `[w-recursi] 生成請求標記非 JSON, 視同無標記:${paths.genRequest}(${e.message})\n`) } catch (e2) {} return null }
+    catch (e) { try { fs.writeSync(2, `[w-recursi] 生成請求標記非 JSON, 視同無標記:${paths.genRequest}\n`) } catch (e2) {} return null } //不接 e.message:JSON.parse 之訊息含檔案內容片段
 }
 /**
  * 標記持有者之 pid:取 pid 欄;舊標記(無 pid 欄)自 by(`pid<數字>`)推得

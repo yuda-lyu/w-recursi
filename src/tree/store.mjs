@@ -15,7 +15,7 @@ import keys from 'lodash-es/keys.js'
 import size from 'lodash-es/size.js'
 import uniq from 'lodash-es/uniq.js'
 import { withLock } from '../core/lock.mjs'
-import { readJsonl, writeJsonl, appendJsonl, writeFileAtomic } from '../core/jsonl.mjs'
+import { readJsonl, writeJsonl, appendJsonl, dropTornTail, parseJsonText, writeFileAtomic } from '../core/jsonl.mjs'
 import { specHash, nowIso } from '../core/canonical.mjs'
 import { pidAlive } from '../core/proc.mjs'
 import { readerOf, strictChildPath } from '../core/optNum.mjs'
@@ -62,7 +62,7 @@ export const FRONTIER_BLOCKED = 'blocked'
  *
  * @param {Object} o 輸入 { paths:Object(makePaths 之回傳,必填), domain:Object(summarize、carrierOf、indexExtra 等鉤子), claims:Object(staleMs) };claims 與 reclaimStale(opt) 之 opt:null / 未給 = 未給,給了而非一般物件 ⇒ 拋錯
  * @returns {Object} 回傳 { paths, fpNode, getNode, hasNode, putNode(node, { skipIfStatus }), updateNode(id, fn), claimNodes(items, { round, by }), setStatus(ids, status, opt), reclaimStale(opt), resumeClaims(ids, { round, by, isLive, rerun, guard }), peekResume(ids, { round, isLive, rerun }), listIndex, indexRowOf, loadNodes(pred), listFrontier, pushFrontier(items), markFrontier(hashes, status), resolveFrontier(outcomes, opt), claimFrontier(hash, by, opt), releaseFrontier(hash, by, status, opt), listLore, appendLore(row), lock(fn, name) }
- * @throws {Error} claims 給了而非一般物件、claims.staleMs 給了而無效時拋出;寫入節點檔時(putNode / claimNodes / updateNode 等)id 非單一檔名片段(含 / \、為 ".."、空、含 NUL 或孤立代理碼元)⇒ 拋出,不寫出 nodes 夾外
+ * @throws {Error} claims 給了而非一般物件、claims.staleMs 給了而無效時拋出;讀取節點檔時(getNode / loadNodes 等)內容毀損 ⇒ 拋出「<檔> 解壓失敗」或「<檔> 非 JSON」;寫入節點檔時(putNode / claimNodes / updateNode 等)id 非單一檔名片段(含 / \、為 ".."、空、含 NUL 或孤立代理碼元)⇒ 拋出,不寫出 nodes 夾外
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -87,7 +87,16 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     let staleMs = readerOf(claims, 'claims').strictNum('staleMs', 2 * 3600000, { use: 'nonnegative' }, 'a non-negative number')
     let lock = (fn, name = 'tree') => withLock(fn, { dir: paths.tree, name })
     let fpNode = (id) => path.join(paths.nodes, `${id}.json.gz`)
-    let readNode = (id) => { let fp = fpNode(id); if (!fs.existsSync(fp)) { return null } return JSON.parse(zlib.gunzipSync(fs.readFileSync(fp)).toString('utf8')) }
+    //節點檔毀損 ⇒ 固定訊息, 分「解壓失敗」與「非 JSON」;不接原訊息(JSON.parse 者含檔案內容片段);讀檔之系統錯誤(被占用等)照原樣拋出
+    let gunzip = (buf, fp) => {
+        try {
+            return zlib.gunzipSync(buf)
+        }
+        catch (e) {
+            throw new Error(`${fp} 解壓失敗`)
+        }
+    }
+    let readNode = (id) => { let fp = fpNode(id); if (!fs.existsSync(fp)) { return null } return parseJsonText(gunzip(fs.readFileSync(fp), fp).toString('utf8'), fp) }
     //寫入目標之節點 id 須為單一檔名片段(節點檔落在 nodes 夾之內);讀取類(getNode / hasNode / fpNode)不檢
     let fpWrite = (id, name) => strictChildPath(paths.nodes, String(id), `${id}.json.gz`, name)
     let writeNodeFile = (node) => writeFileAtomic(fpWrite(node.id, 'node.id'), zlib.gzipSync(Buffer.from(JSON.stringify(node), 'utf8'))) //原子寫(2026-09-24:鎖外之 getNode 不再讀到截斷檔)
@@ -158,7 +167,7 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
             let r = fn(cur)
             if (r === false) { return null }
             let next = (r && typeof r === 'object') ? r : cur
-            if (next.id !== id) { throw new Error(`updateNode: fn 不得改 id(${id} → ${next.id})`) }
+            if (next.id !== id) { throw new Error('updateNode: fn 不得改 id') }
             commitLocked(next)
             return next
         })
@@ -374,7 +383,7 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     let claimFrontier = (h, by, { expect = 'proposed', to = 'implementing' } = {}) => { paths.ensure(); return lock(() => {
         let rows = listFrontier()
         let row = rows.find((x) => x.specHash === h)
-        if (!row) { return { ok: false, why: `找不到 ${h}` } }
+        if (!row) { return { ok: false, why: '找不到此前緣條目' } }
         if (row.status !== expect) { return { ok: false, why: `status ${row.status}(claimBy ${row.claimBy || '-'})` } }
         row.status = to; row.claimBy = by; row.claimAt = nowIso()
         writeJsonl(paths.frontier, rows)
@@ -384,8 +393,8 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
         if (patch !== null && (!isPlainObject(patch) || difference(keys(patch), FRONTIER_PATCH_KEYS).length)) { return { ok: false, why: `patch 只收 ${FRONTIER_PATCH_KEYS.join(' / ')}(收到 ${isPlainObject(patch) ? keys(patch).join(', ') : typeof patch})` } }
         let rows = listFrontier()
         let row = rows.find((x) => x.specHash === h)
-        if (!row) { return { ok: false, why: `找不到 ${h}` } }
-        if (row.claimBy !== by) { return { ok: false, why: `非 ${by} 所認領(claimBy ${row.claimBy || '-'})` } }
+        if (!row) { return { ok: false, why: '找不到此前緣條目' } }
+        if (row.claimBy !== by) { return { ok: false, why: `非此認領者所認領(claimBy ${row.claimBy || '-'})` } }
         row.status = status; row.resolvedAt = nowIso()
         if (patch) { Object.assign(row, patch, { patchedBy: by, patchedAt: row.resolvedAt }) }
         writeJsonl(paths.frontier, rows)
@@ -393,8 +402,9 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     }, 'frontier') }
 
     //lore(方向性經驗之資料;只追加)
+    //  追加前先移除前次追加中斷所留之檔尾半列(持 lore 鎖 ⇒ 非他程序正在寫之列):留著則其後追加使之成為中間壞列, listLore 即拋錯
     let listLore = () => readJsonl(paths.lore)
-    let appendLore = (row) => { paths.ensure(); return lock(() => { let r = { ...row, addedAt: nowIso() }; appendJsonl(paths.lore, r); return r }, 'lore') }
+    let appendLore = (row) => { paths.ensure(); return lock(() => { let r = { ...row, addedAt: nowIso() }; dropTornTail(paths.lore); appendJsonl(paths.lore, r); return r }, 'lore') }
 
     let loadNodes = (pred = null) => compact(listIndex().filter((r) => !pred || pred(r)).map((r) => readNode(r.id)))
 

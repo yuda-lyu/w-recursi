@@ -102,12 +102,40 @@ let rmTmp = (tmp) => {
 //stderr 同步寫一行(與 core/proc.mjs 之 waitNote 同格式;程序隨即結束時亦不遺失)
 let warnLine = (s) => { try { fs.writeSync(2, `[w-recursi ${new Date().toISOString().slice(11, 19)}] ${s}\n`) } catch (e) {} }
 
+//檔首之 BOM(U+FEFF;部分編輯器與 PowerShell 存檔時加上)不屬內容:讀取時去掉恰一個, 不改寫原檔
+const BOM = '\ufeff'
+let noBom = (s) => (s.startsWith(BOM) ? s.slice(BOM.length) : s)
+/**
+ * 解析 JSON 檔之文字(readJson 與節點檔之讀取共用):去掉檔首之 BOM 後解析;不合者拋「<檔> 非 JSON」,不接 JSON.parse 之原訊息亦不帶 cause(原訊息含檔案內容片段)
+ *
+ * @param {String} text 輸入檔案內容
+ * @param {String} fp 輸入檔路徑(只用於錯誤訊息)
+ * @returns {*} 回傳解析後之值
+ * @throws {Error} 內容非 JSON 時拋出
+ * @example
+ * console.log(parseJsonText('\ufeff{"a":1}', 'a.json').a)
+ * // => 1
+ * try { parseJsonText('{"a":', 'a.json') }
+ * catch (e) { console.log(e.message) }
+ * // => a.json 非 JSON
+ */
+export let parseJsonText = (text, fp) => {
+    try {
+        return JSON.parse(noBom(text))
+    }
+    catch (e) {
+        throw new Error(`${fp} 非 JSON`)
+    }
+}
+
 //讀 jsonl(2026-09-26):最後一列解析失敗 ⇒ 視為他程序追加中之半列而略過(appendJsonl 於鎖內追加, 鎖外讀者可能恰讀到半列);中間列失敗 ⇒ 真損壞, 拋錯
 //  opt.skipBad(2026-09-29;某紀錄檔一行截斷使全部評估失敗之單點故障;預設 false = 上述行為不變):
 //    中間壞列亦略過, 並以 stderr 印一行警示(壞列數與前 5 個列號);opt.onBad(列號陣列)可另收(不影響警示)
 //    —— 只給「唯讀之消費端」(只追加之紀錄檔之讀者, 如載體驗證紀錄、做夢分數);讀後會整檔重寫者(index / frontier / lore)勿用, 否則壞列於重寫時被丟棄
+//  只含空白之列視同空行而略過:檔尾留有空白或 Tab 而缺換行者, appendLine 先補換行, 該段即成為中間列(原判為真損壞 ⇒ 整檔讀不出)
 /**
- * 讀 jsonl:最後一列解析失敗 ⇒ 視為他程序追加中之半列而略過;中間列失敗 ⇒ 拋錯(skipBad 為真則略過並於 stderr 印一行警示;只給唯讀之消費端);檔不存在回 []
+ * 讀 jsonl:最後一列解析失敗 ⇒ 視為他程序追加中之半列而略過;中間列失敗 ⇒ 拋錯(skipBad 為真則略過並於 stderr 印一行警示;只給唯讀之消費端);檔不存在回 []。
+ * 檔首之 BOM 略過;空行與只含空白之列略過(錯誤訊息與 onBad 之列號以其餘之列由 1 起計)
  *
  * @param {String} fp 輸入檔路徑
  * @param {Object} [opt={}] 輸入選項 { skipBad:Boolean(預設 false), onBad:Function(收壞列號陣列) }
@@ -128,13 +156,13 @@ let warnLine = (s) => { try { fs.writeSync(2, `[w-recursi ${new Date().toISOStri
 export let readJsonl = (fp, opt = {}) => {
     let skipBad = !!(opt && opt.skipBad)
     if (!fs.existsSync(fp)) { return [] }
-    let ls = fs.readFileSync(fp, 'utf8').split(/\r?\n/).filter(Boolean)
+    let ls = noBom(fs.readFileSync(fp, 'utf8')).split(/\r?\n/).filter((l) => l.trim() !== '')
     let out = [], bad = []
     for (let i = 0; i < ls.length; i++) {
         try { out.push(JSON.parse(ls[i])) }
         catch (e) {
             if (i === ls.length - 1) { break }
-            if (!skipBad) { throw new Error(`${fp} 第 ${i + 1} 列非 JSON(${e.message})`) }
+            if (!skipBad) { throw new Error(`${fp} 第 ${i + 1} 列非 JSON`) } //不接 e.message:JSON.parse 之訊息含檔案內容片段
             bad.push(i + 1)
         }
     }
@@ -163,8 +191,83 @@ export let readJsonl = (fp, opt = {}) => {
  * fs.rmSync(dir, { recursive: true, force: true })
  */
 export let writeJsonl = (fp, rows) => writeFileAtomic(fp, rows.map((r) => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''))
+//檔非空且末位元組非換行(前次追加中斷之半列, 或外部寫入而缺換行者);檔不存在 ⇒ false
+let lacksEol = (fp) => {
+    let fd = null
+    try { fd = fs.openSync(fp, 'r') }
+    catch (e) { if (e.code === 'ENOENT') { return false } throw e }
+    try {
+        let size = fs.fstatSync(fd).size
+        if (size === 0) { return false }
+        let b = Buffer.alloc(1)
+        fs.readSync(fd, b, 0, 1, size - 1)
+        return b[0] !== 10
+    }
+    finally { fs.closeSync(fd) }
+}
 /**
- * 追加一列到 jsonl(受寫域守門約束;追加為單次 appendFileSync,不經暫存檔)
+ * 追加一列文字:檔尾缺換行(前次追加中斷之半列等)時先補一個換行,免新列與之黏成一列而兩者皆失;單次 appendFileSync 寫出「(換行)+ 文字 + 換行」。
+ * 只補換行、不截去半列(未持鎖者所見之尾段可能是他程序正在寫之列);不含寫域守門(需守門者用 appendJsonl)
+ *
+ * @param {String} fp 輸入檔路徑(不存在則建立)
+ * @param {String} text 輸入該列之文字(不含換行)
+ * @returns {undefined} 無回傳
+ * @throws {Error} 檔存在而讀不到檔尾、或寫入失敗時拋出(原錯)
+ * @example
+ * import fs from 'fs'
+ * import os from 'os'
+ * import path from 'path'
+ *
+ * let dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w-recursi-'))
+ * let fp = path.join(dir, 'a.jsonl')
+ * fs.writeFileSync(fp, '{"a":1}\n{"a":')
+ * appendLine(fp, '{"a":2}')
+ * console.log(JSON.stringify(fs.readFileSync(fp, 'utf8').split('\n')))
+ * // => ["{\"a\":1}","{\"a\":","{\"a\":2}",""]
+ * fs.rmSync(dir, { recursive: true, force: true })
+ */
+export let appendLine = (fp, text) => { fs.appendFileSync(fp, `${lacksEol(fp) ? '\n' : ''}${text}\n`) }
+/**
+ * 移除 jsonl 檔尾之殘列(前次追加中斷所留之半列);**只供持有該檔之鎖者呼叫**(未持鎖時,尾段可能是他程序正在寫之列)。
+ * 最後一個換行之後之尾段為空或可解析 ⇒ 不動;不可解析(含只有空白者)⇒ 經寫域守門後截至最後一個換行之後(以位元組位置為準),並於 stderr 印一行(不含內容)。
+ * 只有一列之檔,檔首之 BOM 不計入該列(帶 BOM 而可解析 ⇒ 不動;截去時保留 BOM)
+ *
+ * @param {String} fp 輸入檔路徑(不存在 ⇒ 不動)
+ * @returns {Boolean} 回傳是否截去
+ * @throws {Error} 須截去而目標不在允許之寫入根下(code ERSI_WRITE_ROOT)、或讀寫失敗(原錯)時拋出;檔案不變
+ * @example
+ * import fs from 'fs'
+ * import os from 'os'
+ * import path from 'path'
+ *
+ * let dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w-recursi-'))
+ * let fp = path.join(dir, 'a.jsonl')
+ * fs.writeFileSync(fp, '{"a":1}\n{"a":')
+ * console.log(dropTornTail(fp), JSON.stringify(fs.readFileSync(fp, 'utf8')))
+ * // => true "{\"a\":1}\n"
+ * console.log(dropTornTail(fp))
+ * // => false
+ * fs.rmSync(dir, { recursive: true, force: true })
+ */
+export let dropTornTail = (fp) => {
+    if (!lacksEol(fp)) { return false }
+    let buf = fs.readFileSync(fp)
+    let i = buf.lastIndexOf(10) + 1
+    //只有一列之檔:BOM 計入該列則完整之列亦解析失敗而整檔截為 0 位元組
+    if (i === 0 && buf.subarray(0, 3).equals(Buffer.from(BOM))) {
+        i = 3
+    }
+    if (i === buf.length) {
+        return false
+    }
+    try { JSON.parse(buf.toString('utf8', i)); return false } catch (e) {}
+    assertWriteRoot(fp, { what: 'dropTornTail' })
+    fs.truncateSync(fp, i)
+    warnLine(`${fp}:檔尾殘列(前次追加中斷)已移除`)
+    return true
+}
+/**
+ * 追加一列到 jsonl(受寫域守門約束;經 appendLine:檔尾缺換行時先補換行,單次 appendFileSync,不經暫存檔)
  *
  * @param {String} fp 輸入檔路徑
  * @param {Object} row 輸入列物件
@@ -182,14 +285,14 @@ export let writeJsonl = (fp, rows) => writeFileAtomic(fp, rows.map((r) => JSON.s
  * // => [{"a":1},{"a":2}]
  * fs.rmSync(dir, { recursive: true, force: true })
  */
-export let appendJsonl = (fp, row) => { assertWriteRoot(fp, { what: 'appendJsonl' }); fs.appendFileSync(fp, JSON.stringify(row) + '\n') }
+export let appendJsonl = (fp, row) => { assertWriteRoot(fp, { what: 'appendJsonl' }); appendLine(fp, JSON.stringify(row)) }
 /**
- * 讀 JSON 檔;檔不存在回預設值
+ * 讀 JSON 檔(檔首之 BOM 略過);檔不存在回預設值
  *
  * @param {String} fp 輸入檔路徑
  * @param {*} [d=null] 輸入檔不存在時之回傳值
  * @returns {*} 回傳解析後之值或預設值
- * @throws {Error} 檔存在但非 JSON 時拋出
+ * @throws {Error} 檔存在但非 JSON 時拋出「<檔> 非 JSON」(不含檔案內容);讀取失敗(被占用、無權限、為資料夾等)時拋出原錯
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -200,7 +303,7 @@ export let appendJsonl = (fp, row) => { assertWriteRoot(fp, { what: 'appendJsonl
  * // => dflt
  * fs.rmSync(dir, { recursive: true, force: true })
  */
-export let readJson = (fp, d = null) => (fs.existsSync(fp) ? JSON.parse(fs.readFileSync(fp, 'utf8')) : d)
+export let readJson = (fp, d = null) => (fs.existsSync(fp) ? parseJsonText(fs.readFileSync(fp, 'utf8'), fp) : d)
 /**
  * 原子寫 JSON 檔(縮排 1 空格;經 writeFileAtomic)
  *

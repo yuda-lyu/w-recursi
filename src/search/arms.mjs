@@ -1,7 +1,6 @@
 import castArray from 'lodash-es/castArray.js'
 import countBy from 'lodash-es/countBy.js'
 import every from 'lodash-es/every.js'
-import fromPairs from 'lodash-es/fromPairs.js'
 import _get from 'lodash-es/get.js'
 import has from 'lodash-es/has.js'
 import isArray from 'lodash-es/isArray.js'
@@ -77,6 +76,46 @@ export const ARMS_CFG_KEYS = ['catalog', 'defaults', 'use', 'known']
 export const ARMS_DEFAULTS = Object.freeze({ requireReopenFor: ['done'], maxCompose: 64, menuTitle: '可用臂選單' })
 const ID_RE = /^[A-Za-z][\w-]*$/
 const REALIZE_FIELD = { operator: 'op', fragment: 'mech', spec: 'path', carrier: 'name', generative: 'module', manual: 'how', origin: 'op' }
+const WHY_NO_ARM = '目錄無此臂'
+
+//—— 報告與選單之單行列(臂選單與 loop/report.mjs 共用):變動文字(領域、策略、設定、呼叫端或錯誤訊息)內之換行會截斷表格列與清單列 ⇒ 壓成一格空白;表格欄另處理 `|` ——
+/**
+ * 轉為 Markdown 之單行文字(清單列、標題列用):含換行者依換行切段、各段去頭尾空白、去空段,以一格空白接回;不含換行者原樣(含頭尾空白)回傳
+ *
+ * @param {*} v 輸入值(以 String 轉文字)
+ * @returns {String} 回傳單行文字
+ * @example
+ * console.log(mdLine('- 甲\r\n  乙\n\n丙'))
+ * // => - 甲 乙 丙
+ */
+export let mdLine = (v) => {
+    let s = String(v)
+    if (!/[\r\n]/.test(s)) { return s }
+    return s.split(/[\r\n]+/).map((x) => x.trim()).filter(Boolean).join(' ')
+}
+/**
+ * 轉為 Markdown 表格之欄文字:同 mdLine 去除換行,另把欄分隔字元 | 換為 /
+ *
+ * @param {*} v 輸入值(以 String 轉文字)
+ * @returns {String} 回傳欄文字
+ * @example
+ * console.log(mdCell('甲\r\n乙|丙'))
+ * // => 甲 乙/丙
+ */
+export let mdCell = (v) => mdLine(v).replace(/\|/g, '/')
+/**
+ * 選臂被拒之列示文字(createRsi 之 cfg.arms.use 與 explore 之 opt.useArms 共用):目錄內之臂列 `<id>(<理由>)`;目錄無此臂者不回顯所給之 id,改列其於選臂清單之序(由 1 起)
+ *
+ * @param {Array|String} ids 輸入所給之選臂清單
+ * @param {Array} rejected 輸入 makeArms 之 pick 回傳之 rejected([{ id, why }])
+ * @returns {String} 回傳以「、」相接之文字
+ * @example
+ * let arms = makeArms({ catalog: [{ id: 'A1', title: '甲', status: 'blocked', blockedBy: '待改', realize: [{ kind: 'manual', how: '無' }] }] })
+ * let ids = ['A1', 'nope']
+ * console.log(rejectedTextOf(ids, arms.pick(ids).rejected))
+ * // => A1(封鎖:待改)、第 2 個(目錄無此臂)
+ */
+export let rejectedTextOf = (ids, rejected) => rejected.map((r) => `${r.why === WHY_NO_ARM ? `第 ${castArray(ids).indexOf(r.id) + 1} 個` : r.id}(${r.why})`).join('、')
 
 /**
  * 取目錄之臂陣列(目錄可為臂陣列或 { arms, layers? });其他形回 []
@@ -167,7 +206,8 @@ export let unusedOf = (a) => {
 
 //目錄之檢查(純函式)⇒ { errors:[字串], warnings:[字串] };opt.operators / fragments / modules / carriers:合法名之陣列(給了才核對)
 /**
- * 目錄之檢查(純函式):形、未知鍵、id 唯一與格式、title、status、selectable、blocked 須附 blockedBy、layer 在層表、realize 至少一項且各項之 kind 與必填欄、grid / used 形、origin 為物件、requires / conflicts 指向存在之臂;opt 給了合法名清單才核對 realize 之名(lenient 所列之臂,以及落成之名為寬鬆之名〔lenient 之臂於本目錄所落成之名 ∪ lenientNames〕之臂,未登錄者:可選者降為警告並列於 unregistered,本就不可選者不警告)
+ * 目錄之檢查(純函式):形、未知鍵、id 唯一與格式、title、status、selectable、blocked 須附 blockedBy、layer 在層表、realize 至少一項且各項之 kind 與必填欄、grid / used 形、origin 為物件、requires / conflicts 指向存在之臂;opt 給了合法名清單才核對 realize 之名(lenient 所列之臂,以及落成之名為寬鬆之名〔lenient 之臂於本目錄所落成之名 ∪ lenientNames〕之臂,未登錄者:可選者降為警告並列於 unregistered,本就不可選者不警告)。
+ * 訊息以索引(由 0 起)與鍵名定位,不回顯給入之值(id 為合法識別字時接於索引之後);層是否存在以層表之自有鍵判定
  *
  * @param {Array|Object|null} catalog 輸入目錄
  * @param {Object} [opt={}] 輸入 { operators:Array, fragments:Array, modules:Array, carriers:Array }(給了才核對)、lenient:Array(治理之擴充所加、所停或改了落成名 / 可選與否之臂 id)、lenientNames:Array(另外寬鬆之落成名);lenient 或 lenientNames 給了回傳另有 unregistered
@@ -178,7 +218,7 @@ export let unusedOf = (a) => {
  * // => 0
  *
  * console.log(validateCatalog(ok, { operators: ['dec'] }).errors[0])
- * // => 臂[0] A1:realize 之算子 inc 不在登錄表
+ * // => 臂[0] A1:realize[0] 之算子不在登錄表
  *
  * console.log(validateCatalog({ arms: [{ id: '1x' }] }).errors.length > 0)
  * // => true
@@ -197,8 +237,10 @@ export let validateCatalog = (catalog, { operators = null, fragments = null, mod
     //  由目錄推導登錄者, 這些名之登錄與否隨審定而變;共用其名之他臂(含基底未被觸及者)亦不因之拋錯
     let softNames = new Set(isArray(lenientNames) ? lenientNames.filter(isString) : [])
     if (soft) { for (let a of arms) { if (isPlainObject(a) && soft.has(a.id) && isArray(a.realize)) { for (let r of a.realize) { let f = isPlainObject(r) ? REALIZE_FIELD[r.kind] : null; if (f && isString(r[f])) { softNames.add(r[f]) } } } } }
+    //訊息之定位:索引, id 為合法識別字時才接其後(不合法者為任意值, 不回顯)
+    let atOf = (i, a) => `臂[${i}]${a && isString(a.id) && ID_RE.test(a.id) ? ` ${a.id}` : ''}`
     for (let [i, a] of arms.entries()) {
-        let at = `臂[${i}]${a && a.id ? ` ${a.id}` : ''}`
+        let at = atOf(i, a)
         //落成之名未登錄:擴充之臂(lenient)或寬鬆之名 ⇒ 可選者警告並記 unregistered(不可選至登錄為止);本就不可選者(停用 / blocked / selectable false)不需登錄 ⇒ 不警告(2026-11-14,Gitea #144);其餘 ⇒ 錯誤
         let unreg = (name, msg) => {
             if (!(soft && a && (soft.has(a.id) || softNames.has(name)))) { errors.push(msg); return }
@@ -211,23 +253,23 @@ export let validateCatalog = (catalog, { operators = null, fragments = null, mod
         else if (ids.has(a.id)) { errors.push(`${at}:id 重複`) }
         else { ids.add(a.id) }
         if (!isString(a.title) || !a.title.trim()) { errors.push(`${at}:title 必填`) }
-        if (!ARM_STATUS.includes(a.status)) { errors.push(`${at}:status 須為 ${ARM_STATUS.join(' | ')}(收到 ${a.status})`) }
+        if (!ARM_STATUS.includes(a.status)) { errors.push(`${at}:status 須為 ${ARM_STATUS.join(' | ')}`) }
         if (a.selectable !== undefined && !isBoolean(a.selectable)) { errors.push(`${at}:selectable 須為布林`) }
         if (a.status === 'blocked') {
             if (!isString(a.blockedBy) || !a.blockedBy.trim()) { errors.push(`${at}:blocked 須附 blockedBy(封鎖來源)`) }
             if (a.selectable === true) { errors.push(`${at}:blocked 不可 selectable`) }
         }
-        if (size(layers) && !(a.layer in layers)) { errors.push(`${at}:layer ${a.layer} 不在 catalog.layers(${keys(layers).join(', ')})`) }
+        if (size(layers) && !Object.hasOwn(layers, a.layer)) { errors.push(`${at}:layer 不在 catalog.layers(${keys(layers).join(', ')})`) }
         if (!isArray(a.realize) || !a.realize.length) { errors.push(`${at}:realize 至少一項`) }
         else {
             for (let [j, r] of a.realize.entries()) {
                 if (!isPlainObject(r) || !REALIZE_KINDS.includes(r.kind)) { errors.push(`${at}:realize[${j}] 之 kind 須為 ${REALIZE_KINDS.join(' | ')}`); continue }
                 let f = REALIZE_FIELD[r.kind]
                 if (!isString(r[f]) || !r[f].trim()) { errors.push(`${at}:realize[${j}](${r.kind})須有 ${f}`); continue }
-                if (r.kind === 'operator' && !known(operators, r.op)) { unreg(r.op, `${at}:realize 之算子 ${r.op} 不在登錄表`) }
-                if (r.kind === 'fragment' && !known(fragments, r.mech)) { unreg(r.mech, `${at}:realize 之片段 ${r.mech} 不在 known.fragments`) }
-                if (r.kind === 'generative' && !known(modules, r.module)) { unreg(r.module, `${at}:realize 之生成模組 ${r.module} 不在 known.modules`) }
-                if (r.kind === 'carrier' && !known(carriers, r.name)) { unreg(r.name, `${at}:realize 之載體 ${r.name} 不在 known.carriers`) }
+                if (r.kind === 'operator' && !known(operators, r.op)) { unreg(r.op, `${at}:realize[${j}] 之算子不在登錄表`) }
+                if (r.kind === 'fragment' && !known(fragments, r.mech)) { unreg(r.mech, `${at}:realize[${j}] 之片段不在 known.fragments`) }
+                if (r.kind === 'generative' && !known(modules, r.module)) { unreg(r.module, `${at}:realize[${j}] 之生成模組不在 known.modules`) }
+                if (r.kind === 'carrier' && !known(carriers, r.name)) { unreg(r.name, `${at}:realize[${j}] 之載體不在 known.carriers`) }
             }
         }
         for (let k of ['grid', 'used']) { if (a[k] !== undefined && !(isPlainObject(a[k]) && every(values(a[k]), isArray))) { errors.push(`${at}:${k} 須為 { 鍵: [值] }`) } }
@@ -235,9 +277,9 @@ export let validateCatalog = (catalog, { operators = null, fragments = null, mod
         if (a.origin !== undefined && !isPlainObject(a.origin)) { errors.push(`${at}:origin 須為物件(出處)`) }
         for (let k of ['requires', 'conflicts']) { if (a[k] !== undefined && !(isArray(a[k]) && a[k].every(isString))) { errors.push(`${at}:${k} 須為臂 id 陣列`) } }
     }
-    for (let a of arms) {
+    for (let [i, a] of arms.entries()) {
         if (!isPlainObject(a)) { continue }
-        for (let k of ['requires', 'conflicts']) { for (let x of (isArray(a[k]) ? a[k] : [])) { if (!ids.has(x)) { errors.push(`臂 ${a.id}:${k} 指向不存在之臂 ${x}`) } } }
+        for (let k of ['requires', 'conflicts']) { for (let [n, x] of (isArray(a[k]) ? a[k] : []).entries()) { if (!ids.has(x)) { errors.push(`${atOf(i, a)}:${k}[${n}] 指向不存在之臂`) } } }
     }
     return done()
 }
@@ -326,19 +368,20 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
     //治理之擴充之臂, 落成之名未登錄 ⇒ 不可選(副本;原目錄不改)
     let unreg = new Set(chk.unregistered || [])
     if (unreg.size) { arms = arms.map((a) => (unreg.has(a.id) ? { ...a, selectable: false } : a)) }
+    //外來之名(臂 id、算子名)是否已知一律以自有鍵或 Map 判定:constructor、toString 等原型鏈上之名非已知
     let byId = keyBy(arms, 'id')
-    let opToArms = {}
-    for (let a of arms) { for (let op of originsOfArm(a)) { (opToArms[op] = opToArms[op] || []).push(a.id) } } //覆蓋對應:operator ∪ origin 兩種落成
-    let armsOfOp = (op) => opToArms[op] || []
-    let get = (id) => byId[id] || null
+    let opToArms = new Map()
+    for (let a of arms) { for (let op of originsOfArm(a)) { opToArms.set(op, [...(opToArms.get(op) || []), a.id]) } } //覆蓋對應:operator ∪ origin 兩種落成
+    let armsOfOp = (op) => opToArms.get(String(op)) || []
+    let get = (id) => (Object.hasOwn(byId, id) ? byId[id] : null)
     let list = ({ layer = null, status = null, selectable = null } = {}) => arms.filter((a) => (layer === null || a.layer === layer) && (status === null || castArray(status).includes(a.status)) && (selectable === null || selectableOf(a) === selectable))
     //選臂:ids ⇒ { ok:[臂], rejected:[{ id, why }] };opt.reopen = 重啟理由(選 requireReopenFor 之狀態之臂時必填)
     let pick = (ids, { reopen = null } = {}) => {
         let ok = [], rejected = []
         let want = uniq(castArray(ids || []).filter(Boolean))
         for (let id of want) {
-            let a = byId[id]
-            if (!a) { rejected.push({ id, why: '目錄無此臂' }); continue }
+            let a = get(id)
+            if (!a) { rejected.push({ id, why: WHY_NO_ARM }); continue }
             if (a.status === 'blocked') { rejected.push({ id, why: `封鎖:${a.blockedBy}` }); continue }
             if (unreg.has(id)) { rejected.push({ id, why: '落成之算子 / 名尚未登錄(治理之擴充所加;領域登錄後之下一次組裝起可選)' }); continue }
             if (!selectableOf(a)) { rejected.push({ id, why: '不可選為生成臂(評估 / 對照層、量尺或須改引擎者)' }); continue }
@@ -353,8 +396,8 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
         ok = ok.filter((a) => !missing.includes(a))
         return { ok, rejected }
     }
-    let opsOf = (ids) => uniq(castArray(ids || []).flatMap((id) => opsOfArm(byId[id])))
-    let carriersOf = (ids) => uniq(castArray(ids || []).flatMap((id) => carriersOfArm(byId[id])))
+    let opsOf = (ids) => uniq(castArray(ids || []).flatMap((id) => opsOfArm(get(id))))
+    let carriersOf = (ids) => uniq(castArray(ids || []).flatMap((id) => carriersOfArm(get(id))))
     //本輪只用所選臂:ops(允許之算子)、carriers(允許之載體名;所選臂無 carrier 項 ⇒ 不放行任何載體)、childrenOf 之包裝、計畫項之判定
     let restrict = (ids) => {
         let ops = new Set(opsOf(ids))
@@ -375,7 +418,7 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
         }
         //計畫項對應之所選臂(算子 ⇒ 含該算子之臂;載體 ⇒ 含該載體之臂)
         let armsOfItem = (it) => castArray(ids || []).filter((id) => {
-            let a = byId[id]
+            let a = get(id)
             if (!a) { return false }
             let op = it.kindOf === 'expand' ? it.op : (it.op || _get(it, 'origin.operator', null))
             if (op && opsOfArm(a).includes(op)) { return true }
@@ -392,7 +435,7 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
         let specs = [{ spec: parentSpec, specHash: specHash(parentSpec), path: [], arms: [] }]
         let skipped = []
         for (let id of castArray(ids || [])) {
-            let ops = opsOfArm(byId[id])
+            let ops = opsOfArm(get(id))
             if (!ops.length) { skipped.push(id); continue }
             let next = []
             for (let s of specs) {
@@ -408,39 +451,43 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
     }
     //覆蓋:nodes(節點或索引列;需 origin.operator / origin.arms / score.ladder 或 ladder / spec(特徵口徑, 可省))⇒ { byArm:{ id:{ n, ge1, ge4, byOp:{}, feature } }, unmapped:{ 算子: n } }
     //  計入臂之判定:origin.arms(計畫時所記)∪ armsOfOp(origin.operator);feature = spec 含該臂之特徵(含既有節點;無 spec 者不計)
+    //  累計以 Map(鍵為外來之算子名), 回傳前轉為一般物件
     let coverage = (nodes) => {
-        let byArm = fromPairs(arms.map((a) => [a.id, { n: 0, ge1: 0, ge4: 0, byOp: {}, feature: 0 }]))
-        let unmapped = {}
+        let byArm = new Map(arms.map((a) => [a.id, { n: 0, ge1: 0, ge4: 0, byOp: new Map(), feature: 0 }]))
+        let unmapped = new Map()
+        let inc = (m, op) => { let k = String(op); m.set(k, (m.get(k) || 0) + 1) }
         for (let n of nodes || []) {
             let lad = _get(n, 'score.ladder', _get(n, 'ladder', 0)) || 0
             let op = _get(n, 'origin.operator', _get(n, 'operator', null))
-            let ids = uniq([...(isArray(_get(n, 'origin.arms')) ? n.origin.arms : []), ...(op ? armsOfOp(op) : [])]).filter((id) => byArm[id])
-            if (!ids.length && op) { unmapped[op] = (unmapped[op] || 0) + 1 }
-            for (let id of ids) { let c = byArm[id]; c.n++; if (lad >= 1) { c.ge1++ } if (lad >= 4) { c.ge4++ } if (op) { c.byOp[op] = (c.byOp[op] || 0) + 1 } }
-            if (n.spec) { for (let a of arms) { if (featureOf(a, n.spec)) { byArm[a.id].feature++ } } }
+            let ids = uniq([...(isArray(_get(n, 'origin.arms')) ? n.origin.arms : []), ...(op ? armsOfOp(op) : [])]).filter((id) => byArm.has(id))
+            if (!ids.length && op) { inc(unmapped, op) }
+            for (let id of ids) { let c = byArm.get(id); c.n++; if (lad >= 1) { c.ge1++ } if (lad >= 4) { c.ge4++ } if (op) { inc(c.byOp, op) } }
+            if (n.spec) { for (let a of arms) { if (featureOf(a, n.spec)) { byArm.get(a.id).feature++ } } }
         }
-        return { byArm, unmapped, nNodes: (nodes || []).length }
+        return { byArm: Object.fromEntries([...byArm].map(([id, c]) => [id, { ...c, byOp: Object.fromEntries(c.byOp) }])), unmapped: Object.fromEntries(unmapped), nNodes: (nodes || []).length }
     }
     let realizeText = (a) => (a.realize || []).map((r) => (r.kind === 'operator' ? r.op : r.kind === 'origin' ? `來源 ${r.op}` : r.kind === 'fragment' ? r.mech : r.kind === 'spec' ? r.path : r.kind === 'carrier' ? `載體 ${r.name}` : r.kind === 'generative' ? `${r.module}.mjs` : `(${r.how})`)).join(' / ')
     //選單(markdown 列):每層一表;opt.coverage(coverage 之回傳)有則加覆蓋欄;opt.statuses / selectable 可篩
     let menuLines = ({ coverage: cov = null, statuses = null, selectable = null, title = D.menuTitle, withHeader = true } = {}) => {
         let L = []
-        if (withHeader) { L.push(`# ${title}(${arms.length} 臂;可選 ${arms.filter(selectableOf).length};狀態:${map(countBy(arms, 'status'), (v, k) => `${k} ${v}`).join('、')})`, '', '選臂:`--use-arms <id,…>`(狀態 done 之臂須附 `--reopen <理由>`;blocked / 不可選者拒);多臂組合依所列次序施用各臂之算子。未用格點 = 目錄之 grid − used。覆蓋 = 節點 / 階 ≥ 1 / 階 ≥ 4(依 origin.arms ∪ origin.operator);特徵 = 規格含該臂特徵之節點。', '') }
+        if (withHeader) { L.push(mdLine(`# ${title}(${arms.length} 臂;可選 ${arms.filter(selectableOf).length};狀態:${map(countBy(arms, 'status'), (v, k) => `${k} ${v}`).join('、')})`), '', '選臂:`--use-arms <id,…>`(狀態 done 之臂須附 `--reopen <理由>`;blocked / 不可選者拒);多臂組合依所列次序施用各臂之算子。未用格點 = 目錄之 grid − used。覆蓋 = 節點 / 階 ≥ 1 / 階 ≥ 4(依 origin.arms ∪ origin.operator);特徵 = 規格含該臂特徵之節點。', '') }
         let sel = list({ status: statuses, selectable })
         let layerKeys = uniq([...keys(layers), ...sel.map((a) => a.layer)])
         for (let lk of layerKeys) {
             let rows = sel.filter((a) => a.layer === lk)
             if (!rows.length) { continue }
-            L.push(`## ${lk}. ${layers[lk] || ''}`, '', `| id | 狀態 | 可選 | 臂 | 落成 | 未用格點 | ${cov ? '覆蓋 | 特徵 | ' : ''}判定 / 重啟 |`, `|---|---|---|---|---|---|${cov ? '---|---|' : ''}---|`)
+            L.push(mdLine(`## ${lk}. ${(Object.hasOwn(layers, lk) && layers[lk]) || ''}`), '', `| id | 狀態 | 可選 | 臂 | 落成 | 未用格點 | ${cov ? '覆蓋 | 特徵 | ' : ''}判定 / 重啟 |`, `|---|---|---|---|---|---|${cov ? '---|---|' : ''}---|`)
             for (let a of rows) {
                 let un = unusedOf(a)
                 let unTxt = size(un) ? map(un, (v, k) => `${k}:${v.map((x) => JSON.stringify(x)).join(',')}`).join(';') : '—'
-                let c = cov ? _get(cov, ['byArm', a.id], null) : null
-                L.push(`| ${a.id} | ${a.status} | ${selectableOf(a) ? '是' : '否'} | ${String(a.title).replace(/\|/g, '/')} | ${realizeText(a).replace(/\|/g, '/')} | ${unTxt.replace(/\|/g, '/')} | ${cov ? `${c ? `${c.n}/${c.ge1}/${c.ge4}` : '-'} | ${c ? c.feature : '-'} | ` : ''}${String(a.status === 'blocked' ? `封鎖:${a.blockedBy}` : `${a.verdict || ''}${a.reopen ? `;重啟:${a.reopen}` : ''}`).replace(/\|/g, '/')} |`)
+                let c = cov && Object.hasOwn(cov.byArm || {}, a.id) ? cov.byArm[a.id] : null
+                L.push(`| ${a.id} | ${a.status} | ${selectableOf(a) ? '是' : '否'} | ${mdCell(a.title)} | ${mdCell(realizeText(a))} | ${mdCell(unTxt)} | ${cov ? `${c ? `${c.n}/${c.ge1}/${c.ge4}` : '-'} | ${c ? c.feature : '-'} | ` : ''}${mdCell(a.status === 'blocked' ? `封鎖:${a.blockedBy}` : `${a.verdict || ''}${a.reopen ? `;重啟:${a.reopen}` : ''}`)} |`)
             }
             L.push('')
         }
-        if (cov && size(cov.unmapped)) { L.push(`- 未對應任何臂之算子(origin.operator):${map(cov.unmapped, (v, k) => `${k} ${v}`).join('、')}`, '') }
+        //以 Object.entries 走訪:lodash map 遇算子名 length 會把整個物件當成類陣列
+        let un = Object.entries((cov && cov.unmapped) || {})
+        if (un.length) { L.push(mdLine(`- 未對應任何臂之算子(origin.operator):${un.map(([k, v]) => `${k} ${v}`).join('、')}`), '') }
         return L
     }
     let menu = (opt = {}) => menuLines(opt).join('\n')

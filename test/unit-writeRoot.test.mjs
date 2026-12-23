@@ -4,7 +4,8 @@ import path from 'path'
 import { spawnSync } from 'child_process'
 import { pathToFileURL } from 'url'
 import * as J from '../src/core/jsonl.mjs'
-import { createRsi } from '../src/index.mjs'
+import { createRsi, makePaths } from '../src/index.mjs'
+import { makeStore } from '../src/tree/store.mjs'
 import { makeDomain } from './tools/toy.mjs'
 import { makeTmp, FD_PACK } from './tools/tmpdir.mjs'
 
@@ -22,6 +23,8 @@ import { makeTmp, FD_PACK } from './tools/tmpdir.mjs'
 //  WR09 取不到 process.getBuiltinModule 之執行環境:寫域守門與 CLI --out 守門之判定相同(兩處皆以 opt.path 注入 node 之 path)
 //  WR10 根內之懸空目錄連結(指向不存在處)⇒ 實際位置讀不到 ⇒ 不可寫;根本身為懸空連結者同, 多根之他根照常
 //  WR11 根內之懸空檔案符號連結 ⇒ 不可寫(appendJsonl 不得經連結於根外建檔)
+//  WR12 appendLore 之移除檔尾殘列:先守門後截(根外 ⇒ 拋而檔案位元組不變)
+//  WR13 dropTornTail 直接呼叫:須截而在根外 ⇒ 守門之錯指明寫者與目標;不須截者不拋
 describe('core/writeRoot:寫域守門', function () {
     let t, W
     before(async () => { t = makeTmp('writeRoot'); W = await import('../src/core/writeRoot.mjs').catch(() => null) })
@@ -51,12 +54,36 @@ describe('core/writeRoot:寫域守門', function () {
             for (let [what, fn] of [['writeJson', () => J.writeJson(fp, { x: 1 })], ['writeFileAtomic', () => J.writeFileAtomic(fp, 'x')], ['writeJsonl', () => J.writeJsonl(fp, [{ x: 1 }])], ['appendJsonl', () => J.appendJsonl(fp, { x: 1 })]]) {
                 assert.throws(fn, (e) => isGuard(e) && e.message.includes(path.resolve(fp)) && e.message.includes(path.resolve(root)), `${what} 須拋寫域守門之錯`)
             }
+            assert.throws(() => J.appendJsonl(fp, { x: 1 }), (e) => e.message.includes(`:appendJsonl 之目標 ${path.resolve(fp)} `), '訊息指明寫者與目標')
             assert(!fs.existsSync(fp), '根外之目標未建')
             assert.deepEqual(tmpsIn(outside), [], '未留暫存檔')
         })
         assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, 'ok.json'), 'utf8')), { ok: 1 })
     })
 
+    it('WR12 appendLore 於 lore 檔在允許之根外 ⇒ 拋守門之錯, 檔尾之半列亦不截(先守門後截;檔案位元組不變)', () => {
+        let paths = makePaths(path.join(t.dir, 'loreRoot'))
+        paths.ensure()
+        let store = makeStore({ paths, domain: makeDomain() })
+        let text = '{"a":1}\n{"a":'
+        fs.writeFileSync(paths.lore, text)
+        let other = path.join(t.dir, 'loreOther')
+        fs.mkdirSync(other, { recursive: true })
+        withEnv(other, () => { assert.throws(() => store.appendLore({ b: 1 }), isGuard) })
+        assert.strictEqual(fs.readFileSync(paths.lore, 'utf8'), text)
+    })
+
+    it('WR13 dropTornTail 於允許之根外:須截者拋守門之錯(指明寫者與目標)而檔案不變;不須截者不拋, 回 false', () => {
+        let fd = path.join(t.dir, 'tornOut'), other = path.join(t.dir, 'tornOther')
+        fs.mkdirSync(fd, { recursive: true }); fs.mkdirSync(other, { recursive: true })
+        let fp = path.join(fd, 'a.jsonl'), ok = path.join(fd, 'b.jsonl')
+        fs.writeFileSync(fp, '{"a":1}\n{"a":'); fs.writeFileSync(ok, '{"a":1}\n{"a":2}')
+        withEnv(other, () => {
+            assert.throws(() => J.dropTornTail(fp), (e) => isGuard(e) && e.message.includes(`:dropTornTail 之目標 ${path.resolve(fp)} `))
+            assert.strictEqual(J.dropTornTail(ok), false)
+        })
+        assert.deepStrictEqual([fp, ok].map((f) => fs.readFileSync(f, 'utf8')), ['{"a":1}\n{"a":', '{"a":1}\n{"a":2}'])
+    })
     it('WR03 `..` 穿越、同前綴兄弟夾、根本身 ⇒ 擋;多根;相對根依 cwd;Windows 不分大小寫', () => {
         assert(W, 'core/writeRoot.mjs 須存在')
         let root = path.join(t.dir, 'r3'), sib = path.join(t.dir, 'r3x'), other = path.join(t.dir, 'r3b')

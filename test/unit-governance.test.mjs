@@ -39,6 +39,9 @@ import { makeTmp, FD_PACK, FD_TEST } from './tools/tmpdir.mjs'
 //  GV18 預設選臂之落成名因本次審定而登錄與否可能改變 ⇒ 拒(外審 Argon #3);GV19 undefined 之鍵(Argon #5)與 nextArmId 不重複(Argon #7);GV20 中斷後之補記於其後另有審定時仍成功(Argon #6)
 //  GV21 CLI --mode proposals --out 之路徑內判定(REC-22):governance 夾本身與其下任一項(含以 .. 起首之名;字面路徑與經連結解析之實際路徑)⇒ exit 2;在外者放行
 //  GV22 CLI --mode arms --out 套同一道守門(表列同 GV21;未給臂目錄者同守;被拒不初始化全新之狀態根;在外者照常)
+//  GV23 applyArmExtensions 之訊息以索引與鍵名定位, 不回顯給入值(REC-15);層以自有鍵判定(REC-26)
+//  GV25 renderProposals:每筆一列, 各欄之換行不截斷該列(REC-27);不含換行者逐字不變
+//  GV24 maxPendingRounds 之數字字串照收並轉為數字(把關之輪數為相加, 非字串串接);無效者照拒
 describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之把關、收件匣、CLI', function () {
     this.timeout(180000)
     let t
@@ -148,7 +151,7 @@ describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之�
         assert.throws(() => rsi.governance.decide('P001', { accept: true }), /why/)
         assert.throws(() => rsi.governance.decide('P001', { accept: true, why: '好' }), /arm/)
         assert.throws(() => rsi.governance.decide('P099', { accept: false, why: 'x' }), /無此筆/)
-        assert.throws(() => rsi.governance.decide('P003', { accept: true, why: '好', arm: { id: 'px', desc: 'x' } }), /須同所指之臂 py/)
+        assert.throws(() => rsi.governance.decide('P003', { accept: true, why: '好', arm: { id: 'px', desc: 'x' } }), { message: 'governance.decide: 修訂之 arm.id 須同提案所指之臂' })
         assert.equal(fs.existsSync(rsi.paths.govExtensions), false, '拋錯者不寫擴充檔')
         let n0 = rsi.arms.size
         let d5 = rsi.governance.decide('P005', { accept: false, why: '已另案處理', by: '審定者甲' })
@@ -201,16 +204,16 @@ describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之�
         let c = createRsi({ root: a.paths.root, domain: makeDomain(), arms: { catalog: CATALOG } })
         assert.equal(c.arms.get('pw').selectable, false)
         assert.ok(c.arms.pick(['pw']).rejected[0].why.includes('尚未登錄'))
-        assert.ok(c.arms.warnings.some((w) => w.includes('P.w') && w.includes('治理之擴充')), c.arms.warnings.join('\n'))
+        assert.ok(c.arms.warnings.some((w) => w.includes(' pw:realize[0] 之算子不在登錄表') && w.includes('治理之擴充')), c.arms.warnings.join('\n'))
         assert.ok(c.arms.menu().includes('| pw | proposed | 否 |'))
         //基底之臂仍嚴格:基底目錄之算子未登錄 ⇒ 組裝拋錯(與改前同)
-        assert.throws(() => createRsi({ root: path.join(t.dir, 'gv05base'), domain: makeDomain(), arms: { catalog: { layers: CATALOG.layers, arms: [...CATALOG.arms, { id: 'qq', layer: 'P', title: 'q', status: 'sparse', realize: [{ kind: 'operator', op: 'P.q' }] }] } } }), /P\.q 不在登錄表/)
+        assert.throws(() => createRsi({ root: path.join(t.dir, 'gv05base'), domain: makeDomain(), arms: { catalog: { layers: CATALOG.layers, arms: [...CATALOG.arms, { id: 'qq', layer: 'P', title: 'q', status: 'sparse', realize: [{ kind: 'operator', op: 'P.q' }] }] } } }), / qq:realize\[0\] 之算子不在登錄表/)
         //只改 title 之修訂不放寬基底之落成名(外審 terra #9):領域少了 P.x ⇒ 有無此修訂皆拋;修訂了 realize 者才寬鬆
         let noPx = () => { let d = makeDomain(); return { ...d, operators: d.operators.filter((o) => o.name !== 'P.x') } }
         let r9 = path.join(t.dir, 'gv05rev'), p9 = makePaths(r9)
         fs.mkdirSync(p9.governance, { recursive: true })
         fs.writeFileSync(p9.govExtensions, JSON.stringify({ arms: [{ op: 'revise', id: 'px', patch: { title: '新名' }, origin: { proposal: 'P001' } }] }))
-        assert.throws(() => createRsi({ root: r9, domain: noPx(), arms: { catalog: CATALOG } }), /P\.x 不在登錄表/)
+        assert.throws(() => createRsi({ root: r9, domain: noPx(), arms: { catalog: CATALOG } }), / px:realize\[0\] 之算子不在登錄表/)
         fs.writeFileSync(p9.govExtensions, JSON.stringify({ arms: [{ op: 'revise', id: 'px', patch: { realize: [{ kind: 'operator', op: 'P.x' }] }, origin: { proposal: 'P001' } }] }))
         assert.equal(createRsi({ root: r9, domain: noPx(), arms: { catalog: CATALOG } }).arms.get('px').selectable, false)
         //effectiveCatalogOf:擴充所加之臂結構不合(缺 title / realize)⇒ 拋(外審 terra #10;與 createRsi 一致)
@@ -491,7 +494,7 @@ describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之�
         r4.governance.decide('P001', { accept: true, why: '改回預設', arm: { selectable: null } })
         let a4 = derived(rd)
         assert.equal(a4.arms.pick(['A01_x']).ok.length, 0)
-        assert.ok(a4.arms.warnings.some((w) => w.includes('add:A01_x') && w.includes('治理之擴充')), a4.arms.warnings.join('\n'))
+        assert.ok(a4.arms.warnings.some((w) => w.includes(' A01_x:realize[0] 之算子不在登錄表') && w.includes('治理之擴充')), a4.arms.warnings.join('\n'))
         assert.equal('selectable' in effectiveCatalogOf(makePaths(rd), DERIVED_BASE).arms[0], false)
         //預設選臂(cfg.arms.use)仍受試建之核對:停用 / 改為不可選 ⇒ 拒、不寫擴充檔
         let ru = path.join(t.dir, 'gv13use')
@@ -505,7 +508,7 @@ describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之�
         let tt = derived(rt)
         tt.governance.propose({ round: 1, from: 'dream', items: [{ kind: 'revise', arm: 'A01_x', mechanism: '改名' }] })
         tt.governance.decide('P001', { accept: true, why: '改名', arm: { title: '新名' } })
-        assert.throws(() => createRsi({ root: rt, domain: derivedDomainOf({ arms: [] }), arms: { catalog: DERIVED_BASE } }), /add:A01_x 不在登錄表/)
+        assert.throws(() => createRsi({ root: rt, domain: derivedDomainOf({ arms: [] }), arms: { catalog: DERIVED_BASE } }), / A01_x:realize\[0\] 之算子不在登錄表/)
     })
 
     it('GV14 修訂之 patch 以 null 刪除非必填鍵;必填鍵給 null ⇒ 拋錯;undefined 之鍵視同未給;寫入擴充檔之項須為純資料(Gitea #144 第 2 項)', () => {
@@ -617,7 +620,7 @@ describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之�
             let again = mk()
             assert.ok(!again.registry.names.includes('add:X'), `${tag}:前提 —— 下一次組裝之登錄表已無 add:X`)
             assert.equal(again.arms.pick(['Z']).ok.length > 0, zSel, tag)
-            let zWarn = again.arms.warnings.filter((w) => w.includes('Z') && w.includes('add:X'))
+            let zWarn = again.arms.warnings.filter((w) => w.includes(' Z:realize[') && w.includes('之算子不在登錄表'))
             assert.equal(zWarn.length, arms[1].selectable === false ? 0 : 1, `${tag}:${again.arms.warnings.join(' / ')}`)
         }
         //基底未被觸及之臂之「非共用名」仍嚴格:領域少了 add:Z(與審定無關)⇒ 仍拋
@@ -626,7 +629,7 @@ describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之�
         let rsi = createRsi({ root, domain: derivedDomainOf(base), arms: { catalog: base } })
         rsi.governance.propose({ round: 1, from: 'dream', items: [{ kind: 'retire', arm: 'X', mechanism: '停用' }] })
         rsi.governance.decide('P001', { accept: true, why: '停用' })
-        assert.throws(() => createRsi({ root, domain: derivedDomainOf({ arms: [] }), arms: { catalog: base } }), /add:Z 不在登錄表/)
+        assert.throws(() => createRsi({ root, domain: derivedDomainOf({ arms: [] }), arms: { catalog: base } }), / Z:realize\[0\] 之算子不在登錄表/)
     })
 
     it('GV18 預設選臂(cfg.arms.use)之落成名因本次審定而登錄與否可能改變 ⇒ 拒(試建之登錄表不能代表下一次組裝;外審 Argon #3);未觸及者照常', () => {
@@ -884,5 +887,87 @@ describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之�
             check('全新狀態根:夾外照常寫出並初始化', (r) => r.status === 0 && r.stdout.includes(`已寫 ${menu}`) && fs.readFileSync(menu, 'utf8').startsWith('# 可用臂選單') && fs.existsSync(path.join(fresh, 'policies', 'current.mjs')), ok)
             check('未給 --out:照舊印選單', (r) => r.status === 0 && r.stdout.startsWith('# 可用臂選單'), cli([]))
         })
+    })
+
+    it('GV23 applyArmExtensions 之訊息以索引與鍵名定位, 不含給入值;層名 constructor 可新增, 臂之層為 constructor 而未新增 ⇒ 拒', () => {
+        const MARK = 'zzMARKzz'
+        const REV = ARM_KEYS.filter((k) => !['id', 'n', 'origin'].includes(k)).join(', ')
+        let realize = [{ kind: 'manual', how: '—' }]
+        //每則目標列皆為索引 1(索引 0 為合格項)
+        let ok = { op: 'revise', id: 'px', patch: { desc: 'x' } }
+        let add = (id, layer) => ({ op: 'add', arm: { id, layer, title: 't', realize } })
+        let rows = [
+            [{ layers: [{ id: 'K', title: 'k' }, { id: 'P', title: MARK }] }, 'layers[1] 之層已存在'],
+            [{ layers: [{ id: 'K', title: 'k' }, { id: 'K', title: MARK }] }, 'layers[1] 之層已存在'],
+            [{ arms: [add(MARK, 'P'), add(MARK, 'P')] }, 'arms[1] 所加之臂已存在'],
+            [{ arms: [ok, add('q1', MARK)] }, 'arms[1] 之層不存在(先提新層)'],
+            [{ arms: [ok, add('q1', 'constructor')] }, 'arms[1] 之層不存在(先提新層)'],
+            [{ arms: [ok, { op: 'revise', id: MARK, patch: { desc: 'x' } }] }, 'arms[1] 要修訂之臂不存在'],
+            [{ arms: [ok, { op: 'revise', id: 'py', patch: { desc: MARK, tittle: MARK, n: MARK } }] }, `arms[1] 之修訂之欄 tittle, n 不可改或未知(可改之欄 ${REV})`],
+            [{ arms: [ok, { op: 'revise', id: 'py', patch: {} }] }, `arms[1] 之修訂須附 patch(可改之欄 ${REV})`],
+            [{ arms: [ok, { op: 'revise', id: 'py', patch: { desc: MARK, title: null, layer: null } }] }, 'arms[1] 之修訂之必填欄 title, layer 不得刪除(null)'],
+            [{ arms: [ok, { op: 'revise', id: 'py', patch: { layer: MARK } }] }, 'arms[1] 之 patch.layer 不存在'],
+            [{ arms: [ok, { op: 'revise', id: 'py', patch: { layer: 'toString' } }] }, 'arms[1] 之 patch.layer 不存在'],
+            [{ arms: [ok, { op: 'retire', id: MARK }] }, 'arms[1] 要停用之臂不存在'],
+        ]
+        for (let [ext, msg] of rows) {
+            assert.throws(() => applyArmExtensions(CATALOG, ext), { message: `臂目錄之擴充:${msg}` }, msg)
+        }
+        //層名 constructor:未在層表 ⇒ 可新增, 其後之臂可用之
+        let out = applyArmExtensions(CATALOG, { layers: [{ id: 'constructor', title: '層名' }], arms: [add('q1', 'constructor'), { op: 'revise', id: 'py', patch: { layer: 'constructor' } }] })
+        assert.deepStrictEqual([Object.hasOwn(out.layers, 'constructor'), out.layers.constructor, out.arms.at(-1).layer, out.arms.find((a) => a.id === 'py').layer], [true, '層名', 'constructor', 'constructor'])
+        assert.deepStrictEqual(validateCatalog(out).errors, [])
+        //審定:無此筆、arm.id 不同於所指之臂 ⇒ 固定訊息而不含給入值, 不寫擴充檔
+        let rsi = fresh('gv23')
+        rsi.governance.propose({ round: 1, from: 'dream', items: [{ kind: 'revise', arm: 'py', mechanism: 'm' }] })
+        assert.throws(() => rsi.governance.decide(MARK, { accept: false, why: 'x' }), { message: 'governance.decide: 提案帳無此筆' })
+        assert.throws(() => rsi.governance.decide('P001', { accept: true, why: 'x', arm: { id: MARK, desc: 'x' } }), { message: 'governance.decide: 修訂之 arm.id 須同提案所指之臂' })
+        assert.strictEqual(fs.existsSync(rsi.paths.govExtensions), false)
+    })
+
+    it('GV24 maxPendingRounds 為數字字串 ⇒ 收而轉為數字, 把關逐輪同數字;無效者照拒(訊息不變)', () => {
+        for (let v of ['2', ' 2 ', '0', 2, 0, null, undefined]) {
+            assert.deepStrictEqual(checkGovernanceCfg({ maxPendingRounds: v }).errors, [], `maxPendingRounds=${JSON.stringify(v)}`)
+        }
+        for (let v of [-1, 1.5, 'abc', '', true, Infinity, 1e20, '1.5', '-1', {}, []]) {
+            assert.deepStrictEqual(checkGovernanceCfg({ maxPendingRounds: v }).errors, ['cfg.governance.maxPendingRounds 須為非負整數'], `maxPendingRounds=${String(v)}`)
+        }
+        let gates = [2, '2', ' 2 '].map((v, i) => {
+            let rsi = fresh(`gv24_${i}`, { governance: { requireReview: true, maxPendingRounds: v } })
+            assert.strictEqual(rsi.governance.opt.maxPendingRounds, 2, `第 ${i} 值之 opt 為數字`)
+            rsi.governance.propose({ round: 1, from: 'dream', items: [NEW] })
+            return [1, 2, 3, 4, 5, 12, 13].map((round) => rsi.governance.gate({ round }) !== null)
+        })
+        assert.deepStrictEqual(gates[0], [false, false, false, true, true, true, true], '第 1 輪之提案於第 3 輪可起跑、第 4 輪被擋')
+        assert.deepStrictEqual(gates[1], gates[0], "'2' 同 2")
+        assert.deepStrictEqual(gates[2], gates[0], "' 2 ' 同 2")
+        assert.strictEqual(fresh('gv24_def').governance.opt.maxPendingRounds, 0)
+        assert.strictEqual(fresh('gv24_null', { governance: { maxPendingRounds: null } }).governance.opt.maxPendingRounds, 0)
+    })
+
+    it('GV25 提案清單每筆一列:各欄含換行者壓成一格空白, 不多出標題或清單列;不含換行者逐字為固定之列;PROPOSALS.md 同', () => {
+        let itemsOf = (w) => [
+            { id: 'P001', round: 3, from: w('者甲§乙'), kind: 'new', layer: 'P', title: w('名甲§乙'), mechanism: w('機甲§乙'), boundary: w('界甲§乙'), evidence: w('據甲§乙'), sources: [w('源甲§乙')], note: w('註甲§乙'), status: 'pending', decision: null },
+            { id: 'P002', from: null, kind: 'revise', arm: 'py', mechanism: w('修甲§乙'), status: 'accepted', decision: { by: w('審甲§乙'), why: w('由甲§乙'), ref: 'E1' } },
+            { id: 'P003', round: 4, from: 'dream', kind: 'note', mechanism: '丙', status: 'pending', decision: null },
+        ]
+        let ledger = (w) => ({ seq: 3, items: itemsOf(w) })
+        const WANT = [
+            '# 治理:提案帳', '', '> 由引擎產生,不手改(正本 proposals.json)。下層提案、主控審定;通過之臂目錄變更寫入 extensions.json,下一次組裝(或 reloadArms)起生效。', '',
+            '## 待審(2 筆)', '',
+            '- **P001**(第 3 輪;者甲 乙)〔新臂〕名甲 乙(層:P):機甲 乙;與既有臂之界線:界甲 乙(依據:據甲 乙)(出處:源甲 乙)〔註甲 乙〕',
+            '- **P003**(第 4 輪;dream)〔上呈〕:丙', '',
+            '## 已審定(1 筆;新者在前)', '',
+            '- **P002** 〔通過 ⇒ `E1`〕(未註明;修訂)py :修甲 乙 —— 審定(審甲 乙):由甲 乙', '',
+        ]
+        let plain = renderProposals(ledger((s) => s.replaceAll('§', ' '))).split('\n')
+        assert.deepStrictEqual(plain, WANT)
+        assert.deepStrictEqual(renderProposals(ledger((s) => s.replaceAll('§', '\r\n\n  '))).split('\n'), WANT)
+        assert.strictEqual(renderProposals(ledger((s) => s.replaceAll('§', '\n## '))).split('\n').length, WANT.length)
+        //經 propose 入帳而寫出之 PROPOSALS.md
+        let rsi = fresh('gv25')
+        rsi.governance.propose({ round: 1, from: 'dream', items: [{ kind: 'note', title: '事\n項', mechanism: '甲\n## 乙\n- 丙' }] })
+        let md = fs.readFileSync(rsi.paths.govProposalsMd, 'utf8').split('\n')
+        assert.deepStrictEqual(md.filter((l) => /^(?:## |- )/.test(l)), ['## 待審(1 筆)', '- **P001**(第 1 輪;dream)〔上呈〕事 項:甲 ## 乙 - 丙', '## 已審定(0 筆;新者在前)'])
     })
 })
