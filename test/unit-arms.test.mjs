@@ -22,9 +22,10 @@ import { makeTmp, FD_PACK } from './tools/tmpdir.mjs'
 //  AR08 validateCatalog 之訊息以索引與鍵名定位, 不回顯給入值(REC-15);層以自有鍵判定(REC-26)
 //  AR09 算子名為 constructor、toString、length 等:落成、反查、覆蓋計數、選單皆照一般名處理(REC-26)
 //  AR10 選臂清單含目錄外之臂:訊息列其序而不回顯, 結構欄位 rejected 仍為原值;原型鏈上之名非已知之臂
-//  AR11 臂選單之變動文字含換行與 |:每列欄數等於表頭、列數等於臂數(REC-27);mdLine / mdCell 之值
+//  AR11 臂選單之變動文字含換行與 |:每列欄數等於表頭、列數等於臂數(REC-27)
 //  AR12 值不含換行與 | 者:選單逐字不變(行為保持)
 //  AR13 外給之 coverage 缺某臂:以自有鍵判定(REC-26), 臂名同原型鏈上之名者亦印 -
+//  AR14 格值之 | 跳脫而可還原;AR15 格值之標籤不生效;AR16 標題、層名、算子名之空白正規化;AR17 一個元素一列;AR18 層代號之換行(皆 REC-27)
 describe('search/arms:臂目錄之注入、選臂、限臂、組合、覆蓋、選單、CLI', function () {
     this.timeout(180000)
     let t
@@ -288,14 +289,14 @@ describe('search/arms:臂目錄之注入、選臂、限臂、組合、覆蓋、�
     })
 
     //表格列之欄數(以未跳脫之 | 計)
-    let nCols = (line) => line.split('|').length
+    let nCols = (line) => line.split(/(?<!\\)\|/).length
     //選單中各表格之資料列(表頭與分隔列除外), 每列附其表頭之欄數
     let tableRows = (lines) => {
         let out = [], head = null
         for (let [i, l] of lines.entries()) {
             if (!l.startsWith('|')) { head = null; continue }
             if (head === null) { head = nCols(l); assert.strictEqual(nCols(lines[i + 1]), head, `分隔列欄數:${l}`); continue }
-            if (/^\|(?:---\|)+$/.test(l)) { continue }
+            if (/^\|(?: --- \|)+$/.test(l)) { continue }
             out.push({ line: l, head })
         }
         return out
@@ -310,9 +311,9 @@ describe('search/arms:臂目錄之注入、選臂、限臂、組合、覆蓋、�
             defaults: { menuTitle: `選${nl}單` },
         })
         let cov = (A, nl) => A.coverage([{ origin: { operator: `Q${nl}y` } }])
-        let A = mk('\r\n', '|'), P = mk(' ', '/')
+        let A = mk('\r\n', '|'), P = mk(' ', '|')
         let got = A.menuLines({ coverage: cov(A, '\r\n') }), want = P.menuLines({ coverage: cov(P, ' ') })
-        assert.deepStrictEqual(got.map((l) => l.replace('v/w', 'v|w')), want.map((l) => l.replace('v/w', 'v|w')), '同以空白代換行、以 / 代 | 之輸出')
+        assert.deepStrictEqual(got, want, '同以空白代換行之輸出')
         assert.ok(got.every((l) => !/[\r\n]/.test(l)), got.join('\n'))
         let rows = tableRows(got)
         assert.strictEqual(rows.length, 2, '列數等於臂數')
@@ -320,16 +321,41 @@ describe('search/arms:臂目錄之注入、選臂、限臂、組合、覆蓋、�
         assert.strictEqual(A.menu({ coverage: cov(A, '\n') }).split('\n').length, got.length, '組成全文後之列數不增')
         assert.strictEqual(got[0], '# 選 單(2 臂;可選 1;狀態:partial 1、blocked 1)')
         assert.ok(got.includes('## P. 位置 層') && got.includes('- 未對應任何臂之算子(origin.operator):Q y 1'), got.join('\n'))
-        assert.ok(got.some((l) => l.startsWith('| a1 | partial | 是 | 甲 乙/丙 | P/x / (手 動) | x:"v/w",1 | ') && l.endsWith(' | 判 定/一;重啟:重 啟 |')), got.join('\n'))
+        assert.ok(got.some((l) => l.startsWith('| a1 | partial | 是 | 甲 乙\\|丙 | P\\|x / (手 動) | x:"v\\|w",1 | ') && l.endsWith(' | 判 定\\|一;重啟:重 啟 |')), got.join('\n'))
     })
-    it('AR11b mdLine / mdCell:換行(CRLF、LF、CR、連續)壓成一格空白、去各段頭尾空白與空段;不含換行者原樣;mdCell 另把每個 | 換為 /', () => {
-        for (let [v, line, cell] of [
-            ['甲\r\n乙|丙', '甲 乙|丙', '甲 乙/丙'], ['a\n\n b \r c', 'a b c', 'a b c'], ['\n a \n', 'a', 'a'], ['\r\n', '', ''],
-            [' a  b ', ' a  b ', ' a  b '], ['x|y|z', 'x|y|z', 'x/y/z'], ['', '', ''], [5, '5', '5'], [null, 'null', 'null'], [undefined, 'undefined', 'undefined'],
-        ]) {
-            assert.strictEqual(armsMod.mdLine(v), line, JSON.stringify(v))
-            assert.strictEqual(armsMod.mdCell(v), cell, JSON.stringify(v))
+    //單臂之選單:回傳 { lines, cells(該臂之列依未跳脫之 | 拆開而去頭尾空白) }
+    let menu1 = (arm, over = {}) => {
+        let lines = makeArms({ catalog: { layers: { P: '層' }, arms: [{ id: 'a1', layer: 'P', title: 't', status: 'sparse', realize: MAN, ...arm }] }, ...over }).menuLines()
+        return { lines, cells: lines.find((l) => l.startsWith('| a1 |')).split(/(?<!\\)\|/).slice(1, -1).map((x) => x.trim()) }
+    }
+    it('AR14 臂名、落成、未用格點、判定含 | ⇒ 跳脫為 \\|, 還原後各等於原值(與含 / 者可分辨)', () => {
+        let { cells } = menu1({ title: 'x|y', realize: [{ kind: 'operator', op: 'P|x' }], grid: { x: ['v|w'] }, verdict: '判|定' })
+        assert.deepStrictEqual(cells, ['a1', 'sparse', '是', 'x\\|y', 'P\\|x', 'x:"v\\|w"', '判\\|定'])
+    })
+    it('AR15 臂名含 HTML 標籤 ⇒ 其 < 寫為 &lt; 而不生效', () => {
+        assert.deepStrictEqual(menu1({ title: '甲 <img src=x>' }).cells[3], '甲 &lt;img src=x>')
+    })
+    it('AR16 選單標題、層名、未對應之算子名含連續空白與全形空格 ⇒ 壓成一格半形空格', () => {
+        let A = makeArms({ catalog: { layers: { P: '位  置　層' }, arms: [{ id: 'a1', layer: 'P', title: 't', status: 'sparse', realize: MAN }] }, defaults: { menuTitle: '選　單' } })
+        let lines = A.menuLines({ coverage: A.coverage([{ origin: { operator: 'Q　y' } }]) })
+        assert.deepStrictEqual(lines.filter((l) => /^(?:#|- 未)/.test(l)), ['# 選 單(1 臂;可選 1;狀態:sparse 1)', '## P. 位 置 層', '- 未對應任何臂之算子(origin.operator):Q y 1'])
+    })
+    it('AR16b 目錄無層名表 ⇒ 層標題只有代號;未對應之算子逾一個 ⇒ 以「、」相隔(對照)', () => {
+        let A = makeArms({ catalog: { arms: [{ id: 'a1', layer: 'P', title: 't', status: 'sparse', realize: MAN }] } })
+        let lines = A.menuLines({ withHeader: false, coverage: A.coverage([{ origin: { operator: 'Q' } }, { origin: { operator: 'R' } }]) })
+        assert.deepStrictEqual(lines.filter((l) => /^(?:#|- 未)/.test(l)), ['## P. ', '- 未對應任何臂之算子(origin.operator):Q 1、R 1'])
+    })
+    it('AR18 層代號含換行 ⇒ 層標題仍為一列, 不多出標題', () => {
+        let layer = 'A\n## 假'
+        for (let [layers, want] of [[{ layers: { [layer]: '層' } }, '## A ## 假. 層'], [{}, '## A ## 假. ']]) {
+            let lines = makeArms({ catalog: { ...layers, arms: [{ id: 'a1', layer, title: 't', status: 'sparse', realize: MAN }] } }).menuLines({ withHeader: false })
+            assert.deepStrictEqual(lines.join('\n').split('\n').filter((l) => l.startsWith('#')), [want])
         }
+    })
+    it('AR17 選單以一個元素一列回傳:各元素無換行, 接合後即 menu 之全文(對照)', () => {
+        let A = makeArms({ catalog: { layers: { P: '層' }, arms: ['a1', 'a2'].map((id) => ({ id, layer: 'P', title: 't', status: 'sparse', realize: MAN })) } })
+        let lines = A.menuLines()
+        assert.deepStrictEqual([lines.filter((l) => l.includes('\n')), lines.length, lines.join('\n')], [[], 11, A.menu()])
     })
     it('AR12 選單之值不含換行與 | 者:逐字為固定之列(行為保持)', () => {
         let A = makeArms({ catalog: { layers: { P: '位置層' }, arms: [
@@ -342,8 +368,8 @@ describe('search/arms:臂目錄之注入、選臂、限臂、組合、覆蓋、�
             '# 可用臂選單(3 臂;可選 2;狀態:done 1、blocked 1、sparse 1)', '',
             '選臂:`--use-arms <id,…>`(狀態 done 之臂須附 `--reopen <理由>`;blocked / 不可選者拒);多臂組合依所列次序施用各臂之算子。未用格點 = 目錄之 grid − used。覆蓋 = 節點 / 階 ≥ 1 / 階 ≥ 4(依 origin.arms ∪ origin.operator);特徵 = 規格含該臂特徵之節點。', '',
             '## P. 位置層', '',
-            '| id | 狀態 | 可選 | 臂 | 落成 | 未用格點 | 覆蓋 | 特徵 | 判定 / 重啟 |', '|---|---|---|---|---|---|---|---|---|',
-            '| a1 | done | 是 |  甲  乙  | P.x / x / 來源 root / 載體 far / m.mjs / F1 | x:-1 | 1/1/1 | 1 | 結案;重啟:回歸 |',
+            '| id | 狀態 | 可選 | 臂 | 落成 | 未用格點 | 覆蓋 | 特徵 | 判定 / 重啟 |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- |',
+            '| a1 | done | 是 | 甲  乙 | P.x / x / 來源 root / 載體 far / m.mjs / F1 | x:-1 | 1/1/1 | 1 | 結案;重啟:回歸 |',
             '| a2 | blocked | 否 | 丁 | (—) | — | 0/0/0 | 0 | 封鎖:裁示 |',
             '| a3 | sparse | 是 | 戊 | (—) | — | 0/0/0 | 0 |  |', '',
             '- 未對應任何臂之算子(origin.operator):Q.z 1', '',

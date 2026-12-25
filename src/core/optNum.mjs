@@ -36,11 +36,7 @@ import isFileName from 'wsemi/src/isFileName.mjs'
  * // => invalid opt: must be a readable object
  */
 export let readerOf = (v, name) => {
-    let rd = getOptReader('w-recursi', v, { name })
-    if (rd.opt === 'invalid' || rd.opt === 'unreadable') {
-        rd.strict('', undefined, () => true, 'a readable object') //wsemi 於讀任何鍵之前即拋「invalid <name>: must be a readable object」
-    }
-    return rd
+    return getOptReader('w-recursi', v, { name }).assertOpt()
 }
 
 /**

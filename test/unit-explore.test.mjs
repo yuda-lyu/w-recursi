@@ -147,6 +147,7 @@ describe('loop/explore:一輪探索之全流程', function () {
 //報告之單行列(2026-12-24;規則帳本 REC-27):表格列與清單列之變動文字含換行時, 原會截斷該列(表格欄含 | 時另多出欄)
 //  各變動文字皆含「甲§乙」:平文把 § 換為一格空白, 髒文換為「空白 | 換行 空行 空白」⇒ 髒文之報告去除此差異後須與平文逐字同(任一站點漏套即多出列)
 describe('loop/report:報告之表格列與清單列不被變動文字截斷', () => {
+    const RE_BAR = /(?<!\\)\|/ //欄之分隔:未跳脫之 |
     let plain = (s) => s.replaceAll('§', ' ')
     let dirty = (s) => s.replaceAll('§', ' |\r\n\n  ')
     let node = (w, over = {}) => ({ id: 'n1aaaaaaaa', parent: 'root', spec: { v: 1 }, status: 'executed', origin: { operator: w('算子甲§乙') }, score: { S: 1.234, ladder: 2, flags: { vetoed: false } }, cost: { replays: 3, wallSec: 4.4 }, ...over })
@@ -205,7 +206,7 @@ describe('loop/report:報告之表格列與清單列不被變動文字截斷', (
         '- [前類甲 乙] 題甲 乙 名甲 乙(優先 1;需 需甲 乙):由甲 乙', '',
         '## 各臂', '',
         '| id | 父 | 算子 | 規格 | S | 階梯 | veto | 欄甲 乙 | 拋 |  | 回放 | 秒 | 狀態 |',
-        '|---|---|---|---|---|---|---|---|---|---|---|---|---|',
+        '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |',
         '| n1aaaaaaaa | root | 算子甲 乙 | 摘要甲 乙 | 1.23 | 2 | false | 值甲 乙 | - | - | 3 | 4 | executed |',
         '| n2aaaaaaaa | n1aaaa | 算子甲 乙 | 摘要甲 乙 | - | - | - | 值甲 乙 | - | - | - | - | error 錯誤甲 乙 |',
         '', '## 閘門拒絕(未執行)', '',
@@ -254,12 +255,12 @@ describe('loop/report:報告之表格列與清單列不被變動文字截斷', (
         it(`變動文字不含換行與 | 者:報告逐字為固定之列(行為保持;情境 ${which})`, () => {
             assert.deepStrictEqual(build(plain, which), WANT[which])
         })
-        it(`變動文字含 | 與換行:總列數與平文相同、每列只差該處之 |(清單照留、表格換為 /)、表格各列之欄數等於表頭(情境 ${which})`, () => {
+        it(`變動文字含 | 與換行:總列數與平文相同、每列只差該處之 |(清單照留、表格為 \\|)、表格各列之欄數等於表頭(情境 ${which})`, () => {
             let got = build(dirty, which)
-            assert.deepStrictEqual(got.map((l) => l.replace(/甲 [|/] 乙/g, '甲 乙')), WANT[which])
+            assert.deepStrictEqual(got.map((l) => l.replace(l.startsWith('|') ? /甲 \\\| 乙/g : /甲 \| 乙/g, '甲 乙')), WANT[which])
             let rows = got.filter((l) => l.startsWith('|'))
             assert.strictEqual(rows.length, 4)
-            assert.deepStrictEqual(rows.map((l) => l.split('|').length), [15, 15, 15, 15])
+            assert.deepStrictEqual(rows.map((l) => l.split(RE_BAR).length), [15, 15, 15, 15])
             assert.ok(got.some((l) => l.startsWith('- ') && l.includes('甲 | 乙')), '清單列之 | 照留')
             assert.ok(got.every((l) => !l.includes('\r')))
         })
@@ -269,7 +270,7 @@ describe('loop/report:報告之表格列與清單列不被變動文字截斷', (
     let report = (over = {}, { plan = {}, nodes = [], rejected = [], extra } = {}) => reportOf({ domain: {}, cfg: {}, store: { getNode: (id) => `取 ${id}` }, ...over }, 7, plan, nodes, rejected, extra).replace(/時間:\d{4}-\d\d-\d\dT[\d:.]+Z;/, '時間:T;').split('\n')
     let headOf = (n) => ['# RSI 第 7 輪報告', '', `- 時間:T;策略:- ;評估器 -;執行者 pid${process.pid}`, n, '']
     const ZERO = '- 計畫 0 臂(展開 0 / 新區域 0 / 全域 0);認領 0;他 session 已認領而跳過 0;執行 0;錯誤 0;閘門拒絕 0'
-    const TABLE = ['## 各臂', '', '| id | 父 | 算子 | 規格 | S | 階梯 | veto | 回放 | 秒 | 狀態 |', '|---|---|---|---|---|---|---|---|---|---|']
+    const TABLE = ['## 各臂', '', '| id | 父 | 算子 | 規格 | S | 階梯 | veto | 回放 | 秒 | 狀態 |', '| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |']
     //表格以後之列(無節點時)
     let tailOf = (extra, over) => {
         let r = report(over, { extra })
@@ -297,7 +298,7 @@ describe('loop/report:報告之表格列與清單列不被變動文字截斷', (
             ...TABLE,
             '| n1 | root |  | {"v":1} | - | - | - | - | - | executed |',
             `| n2 | p12345 |  | {"v":"${'x'.repeat(74)} | 0 | 0 | true | 0 | 0 | executed |`,
-            '| n3 | root |  | {} | - | - | - | - | - | error  |',
+            '| n3 | root |  | {} | - | - | - | - | - | error |',
             `| n4 | root |  | {} | - | - | - | - | - | error ${'e'.repeat(80)} |`,
             '| n5 | root |  | {} | - | - | - | - | - | executed |',
             '', '## 閘門拒絕(未執行)', '', '- r1 {"v":2}:由',
@@ -348,10 +349,10 @@ describe('loop/report:報告之表格列與清單列不被變動文字截斷', (
         let r = report({}, { nodes })
         let i = r.findIndex((l) => l.startsWith('| id |'))
         assert.deepStrictEqual(r.slice(i + 2), [
-            '| n1aaaaaaaa | root |  | {} | 1 | 甲 / # 乙 | 甲 / # 乙 | 甲 / # 乙 | 1 | executed |',
+            '| n1aaaaaaaa | root |  | {} | 1 | 甲 \\| # 乙 | 甲 \\| # 乙 | 甲 \\| # 乙 | 1 | executed |',
             '| n1aaaaaaaa | root |  | {} | 1 | 0 | true | 0 | 1 | executed |', '',
         ])
-        assert.ok(r.slice(i).filter(Boolean).every((l) => l.split('|').length === r[i].split('|').length))
+        assert.ok(r.slice(i).filter(Boolean).every((l) => l.split(RE_BAR).length === r[i].split(RE_BAR).length))
         let e = tailOf({ debt: { need: 2, got: 1, debt: 1 }, generation: { streak: 4, embed: { error: DIRTY } } }).slice(4, -1)
         assert.deepStrictEqual(e, ['- 現行請求文未能產生(甲 | # 乙);本輪必須做的事以全域生成請求標記 ? 之請求文與主代理通知為準'])
     })
@@ -384,7 +385,7 @@ describe('loop/report:報告之表格列與清單列不被變動文字截斷', (
         ]
         assert.deepStrictEqual(turn({ proposals, avoid, blocked, nBlocked: 12 }), [
             '- 邊 9;有效轉折(S 提升 ≥ 門檻)4;提案 13',
-            ..._.range(12).map((i) => `- [op${i}] {"v":"${i}/a/b"}:由${i}`),
+            ..._.range(12).map((i) => `- [op${i}] {"v":"${i}|a|b"}:由${i}`),
             '- 負向轉折(避免重複):av0@p0aaaa(+50%)、av1@p1aaaa(0%)、av2@p2aaaa(-25%)、av3@p3aaaa(+100%)、av4@p4aaaa(+1%)',
             '- 搬移相容鉤子擋下 6:mv0 s0aaaa ⇒ d0aaaa(擋0)、mv1 s1aaaa ⇒ d1aaaa(擋1)、mv2 s2aaaa ⇒ d2aaaa(擋2)、mv3 s3aaaa ⇒ d3aaaa(擋3)、mv4 s4aaaa ⇒ d4aaaa(擋4)',
             '- 產生端守門(proposalBlock)擋下 6:[pb0] (產0)、[pb1] s1aaaa → 5(產1)、[pb2] s2aaaa → 5(產2)、[pb3] s3aaaa → 5(產3)、[pb4] s4aaaa → 5(產4)',
@@ -405,8 +406,98 @@ describe('loop/report:報告之表格列與清單列不被變動文字截斷', (
         assert.deepStrictEqual(gen({ escalate: true, streak: 4, escalateRounds: 3 }), [D, esc('請求文見該輪夾之 GENERATION_REQUEST.md')])
         let now = (rd, at, dm) => `- 現行請求文之「本輪必須做的事」(早退不寫請求文 ⇒ 以本輪之連續欠額 4 輪與前緣即時產生${dm};全域生成請求標記 ${rd} 之請求文寫於 ${at}, 與下列不同者以下列為準):`
         assert.deepStrictEqual(gen({ escalate: true, streak: 4, escalateRounds: 3, embed: { must: '甲\n\n乙', domainMust: true } }), [D, esc('本輪必須做的事見下列現行文'), now('?', '?', ';領域已改寫此段'), '', '> 甲', '>', '> 乙', ''])
-        assert.deepStrictEqual(gen({ streak: 4, existing: { round: 'r002', at: 'T2' }, embed: {} }), [D, now('r002', 'T2', ''), '', '>', ''])
+        assert.deepStrictEqual(gen({ streak: 4, existing: { round: 'r002', at: 'T2' }, embed: {} }), [D, now('r002', 'T2', ''), ''])
         assert.deepStrictEqual(gen({ streak: 4, escalate: true, escalateRounds: 3, embed: { error: '壞' } }), [D, esc('請求文見該輪夾之 GENERATION_REQUEST.md'), '- 現行請求文未能產生(壞);本輪必須做的事以全域生成請求標記 ? 之請求文與主代理通知為準'])
         assert.deepStrictEqual(tailOf({ genClear: { cleared: true } }), ['- 生成已兌現:已清除全域生成請求標記(?)', ''])
+    })
+
+    //以下:引用區塊、單行值、規格與路徑、表格格值(規則帳本 REC-27;註明「對照」者為行為保持)
+    let genLines = (generation) => { let r = report({}, { extra: { debt: { need: 2, got: 1, debt: 1 }, generation } }); return r.slice(r.indexOf('## 新區域額度') + 2, -1) } //不經 tailOf:其斷言表格之寫法
+    let nd1 = (over) => ({ id: 'n1aaaaaaaa', parent: 'root', spec: {}, status: 'executed', ...over })
+    let rowOf = (over, node) => report(over, { nodes: [nd1(node)] })[9]
+
+    it('現行請求文以單獨之 CR、U+2028 分列而尾端有空行 ⇒ 每列皆以 > 起首, 尾端空行去掉', () => {
+        assert.deepStrictEqual(genLines({ streak: 4, embed: { must: '## 本輪必須做的事\r\r1. 甲\u2028## 假標題\n\n' } }).slice(2), ['', '> ## 本輪必須做的事', '>', '> 1. 甲', '> ## 假標題', ''])
+    })
+    it('現行請求文以 CRLF 分列而含只有空白之列 ⇒ 各列無殘留之 CR, 空白列為 >', () => {
+        assert.deepStrictEqual(genLines({ streak: 4, embed: { must: '甲\r\n \t\r\n乙' } }).slice(2), ['', '> 甲', '>', '> 乙', ''])
+    })
+    it('現行請求文為數字 ⇒ 轉文字後照列(對照)', () => {
+        assert.deepStrictEqual(genLines({ streak: 4, embed: { must: 5 } }).slice(2), ['', '> 5', ''])
+    })
+    it('標記之 round、at 含換行而有現行文 ⇒ 該列仍為一列', () => {
+        assert.deepStrictEqual(genLines({ streak: 4, existing: { round: 'r1\n# x', at: 'T\r\n- y' }, embed: { must: '甲' } }), [
+            '- 需 2、得 1、欠 1',
+            '- 現行請求文之「本輪必須做的事」(早退不寫請求文 ⇒ 以本輪之連續欠額 4 輪與前緣即時產生;全域生成請求標記 r1 # x 之請求文寫於 T - y, 與下列不同者以下列為準):',
+            '', '> 甲', '',
+        ])
+    })
+    it('標記之 round 含換行而現行文未能產生、已達升級門檻 ⇒ 兩列仍各為一列(對照)', () => {
+        assert.deepStrictEqual(genLines({ streak: 4, escalate: true, escalateRounds: 3, existing: { round: 'r1\n# x' }, embed: { error: '壞' } }).slice(1), [
+            '- 連續欠額 4 輪 ⇒ **已達 3 輪, 路線須重構(換載體 / 換終點層), 不得只換參數再跑**(全域生成請求標記 r1 # x 之 debt / streak 已更新;請求文見該輪夾之 GENERATION_REQUEST.md)',
+            '- 現行請求文未能產生(壞);本輪必須做的事以全域生成請求標記 r1 # x 之請求文與主代理通知為準',
+        ])
+    })
+    it('接手標記之 round 與 at、上次做夢之時刻、策略版號、別名之對象、臂限制、請求之優先含換行 ⇒ 各列仍為一列(對照)', () => {
+        let nl = (s) => `${s}\r\n# x`
+        assert.deepStrictEqual(genLines({ fp: '檔', replaced: { round: nl('r1'), at: nl('T0'), why: '由' } })[1], '- 接手失效之全域生成請求標記:r1 # x(T0 # x;由)')
+        assert.deepStrictEqual(report({}, { extra: { dreamSkip: { why: '略', last: nl('T1'), gapMin: 1, minIntervalMin: 9 } } }).slice(-3), ['', '- 略過:略(上次做夢 T1 # x, 距今 1 分 < 門檻 9 分)', ''])
+        let r = report({ domain: { aliasShortOf: () => ({ of: 'a\n# x', what: '回放' }) } }, { plan: { policy: { name: 'v1', version: nl('2') }, requests: [{ kind: 'K', priority: nl('1') }] }, nodes: [nd1()], extra: { aliasShort: 1, useArms: [nl('A01')], by: '者' } })
+        assert.deepStrictEqual([r[2], r[5], r[9], r.at(-2)], [
+            '- 時間:T;策略:v1 2 # x;評估器 -;執行者 者', '- 臂限制:A01 # x', '- [K]  (優先 1 # x;需 -):',
+            '- 行為別名短路 1(本臂原料指紋與其父相同 ⇒ 略過回放:n1aaaaaa ≡ a # x)',
+        ])
+        assert.ok(r.every((l) => !l.startsWith('# x')))
+    })
+    it('自由文字之值含連續空白、Tab、全形空格與頭尾空白 ⇒ 壓成一格半形空格並去頭尾', () => {
+        assert.deepStrictEqual(report({}, { plan: { notes: [' 甲  乙\t丙　丁 ', '戊'] } })[5], '- 策略備註:甲 乙 丙 丁;戊')
+    })
+    it('備註含 null、undefined 與數字(對照)⇒ 前二者印為空、數字照印', () => {
+        assert.deepStrictEqual(report({}, { plan: { notes: [null, 0, undefined, '戊'] } })[5], '- 策略備註:;0;;戊')
+    })
+    //規格與路徑:三處清單列(閘門拒絕、他 session 跳過、轉折點提案)與兩個路徑(生成請求檔、策略開發請求)
+    let keepLines = (spec, fp) => report({ domain: { summarize: (s) => s.t } }, {
+        rejected: [{ id: 'r1', spec: { t: spec }, why: '由' }],
+        extra: { skipped: [{ id: 's1', spec: { t: spec }, why: '由' }], turning: { nEdges: 1, nProductive: 1, proposals: [{ origin: { operator: 'op' }, spec: { t: spec }, reason: '由' }], avoid: [] }, debt: { need: 2, got: 1, debt: 1 }, generation: { fp }, policyDev: fp },
+    }).filter((l) => /^- (?:r1|s1|\[op\]|需|已寫) /.test(l))
+    let keepWant = (spec, fp) => [`- r1 ${spec}:由`, `- s1 ${spec}:由`, `- [op] ${spec}:由`, `- 需 2、得 1、欠 1;**已寫生成請求** ${fp}(本輪須生成新算子 / 載體 / 條件變數)`, `- 已寫 ${fp}`]
+    it('三處清單列之規格與兩個路徑含連續空白、全形空格、頭尾空白 ⇒ 原樣(對照)', () => {
+        let spec = ' {"v":"a  b　c"} ', fp = './我的  專案/甲　乙/檔.md'
+        assert.deepStrictEqual(keepLines(spec, fp), keepWant(spec, fp))
+    })
+    for (let [tag, nl] of [['LF', '\n'], ['CR', '\r'], ['CRLF', '\r\n']]) {
+        it(`三處清單列之規格與兩個路徑含 ${tag} ⇒ 壓成一列(對照)`, () => {
+            assert.deepStrictEqual(keepLines(`{"v":1}${nl}# x`, `甲${nl}# y`), keepWant('{"v":1} # x', '甲 # y'))
+        })
+    }
+    it('領域之 summarize 回傳非字串 ⇒ 三處清單列照列其文字', () => {
+        assert.deepStrictEqual(keepLines(7, '檔'), keepWant('7', '檔'))
+    })
+
+    it('自訂欄回傳陣列、數字 0、false、null、undefined 與拋錯 ⇒ a,b、0、false、-、-、-(對照)', () => {
+        let of = [() => ['a', 'b'], () => 0, () => false, () => null, () => undefined, () => { throw new Error('x') }]
+        assert.deepStrictEqual(rowOf({ domain: { reportColumns: of.map((f) => ({ header: '欄', of: f })) } }), '| n1aaaaaaaa | root |  | {} | - | - | - | a,b | 0 | false | - | - | - | - | - | executed |')
+    })
+    it('規格含 | 與連續空白 ⇒ 跳脫為 \\| 而可還原為原值', () => {
+        let row = rowOf({}, { spec: { v: 'a|b  c' } })
+        assert.deepStrictEqual(row, '| n1aaaaaaaa | root |  | {"v":"a\\|b  c"} | - | - | - | - | - | executed |')
+        assert.strictEqual(row.split(RE_BAR)[4].trim().replaceAll('\\|', '|'), JSON.stringify({ v: 'a|b  c' }))
+    })
+    it('節點錯誤含 HTML 標籤 ⇒ 其 < 寫為 &lt; 而不生效', () => {
+        assert.deepStrictEqual(rowOf({}, { status: 'error', notes: { error: 'E <img src=x>' } }), '| n1aaaaaaaa | root |  | {} | - | - | - | - | - | error E &lt;img src=x> |')
+    })
+    it('自訂欄之欄名含 | 與標籤 ⇒ 跳脫而不多出欄', () => {
+        assert.deepStrictEqual(report({ domain: { reportColumns: [{ header: '甲|<b>', of: () => 1 }, { header: 5, of: () => 2 }] } })[7], '| id | 父 | 算子 | 規格 | S | 階梯 | veto | 甲\\|&lt;b> | 5 | 回放 | 秒 | 狀態 |')
+    })
+    for (let [name, over, node, row] of [
+        ['階梯為 null', {}, { score: { S: 1, ladder: null } }, '| n1aaaaaaaa | root |  | {} | 1 | - | - | - | - | executed |'],
+        ['veto 為 null', {}, { score: { S: 1, ladder: 0, flags: { vetoed: null } } }, '| n1aaaaaaaa | root |  | {} | 1 | 0 | - | - | - | executed |'],
+        ['回放為 null', {}, { cost: { replays: null, wallSec: 2 } }, '| n1aaaaaaaa | root |  | {} | - | - | - | - | 2 | executed |'],
+        ['summarize 回傳 undefined', { domain: { summarize: () => undefined } }, {}, '| n1aaaaaaaa | root |  | - | - | - | - | - | - | executed |'],
+    ]) {
+        it(`${name} ⇒ 該格為 -`, () => { assert.deepStrictEqual(rowOf(over, node), row) })
+    }
+    it('origin.operator 為 null ⇒ 空格(同未給者)', () => {
+        assert.deepStrictEqual([rowOf({}, { origin: { operator: null } }), rowOf({}, { origin: {} })], Array(2).fill('| n1aaaaaaaa | root |  | {} | - | - | - | - | - | executed |'))
     })
 })

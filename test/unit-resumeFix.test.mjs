@@ -1,6 +1,7 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
+import util from 'util'
 import { spawn, spawnSync } from 'child_process'
 import _ from 'lodash-es'
 import * as api from '../src/index.mjs'
@@ -24,6 +25,7 @@ import { makeTmp, FD_TEST, FD_PACK } from './tools/tmpdir.mjs'
 //  RF07 F7 runner 之 pullMs 非 (0, 2147483647] 之有效數字 ⇒ 2000;有效之十進位數字字串照其值(探針 M)
 //  RF08 F13 閒置之等候於 job 結束即喚醒(無尾段之空等)
 //  RF09 F9 plan.json 損毀 ⇒ 拋 RSI_ROUND_UNREADABLE(不開新輪;訊息不帶內容)
+//  RF09b plan.json 檔首帶 BOM ⇒ 照讀;讀檔失敗(非內容毀損)⇒ 錯誤仍帶 cause
 //  RF10 F10 受理加派時領域鉤子拋錯 ⇒ 該筆記 admitError(不帶錯誤內容), explore 照常
 //  RF11 F14 addToRound 之 opt.round 非正整數 ⇒ RSI_BAD_ARG(訊息不回顯);十進位數字字串照其值
 //  RF12 F17 resumed.json 讀不到 ⇒ 接手前拋 RSI_ROUND_UNREADABLE(不認領、不覆寫)
@@ -280,6 +282,7 @@ describe('輪內續跑之修正(rs1089b:F1–F17、Q1–Q3)', function () {
         let e = errOf(() => r.resumableRound())
         assert.strictEqual(e && e.code, 'RSI_ROUND_UNREADABLE')
         assert.ok(!e.message.includes('秘密') && e.message.includes('plan.json'), e.message)
+        assert.ok(!('cause' in e) && !util.inspect(e).includes('秘密'), '不帶 cause:原解析錯誤之訊息含檔案內容片段')
         await assert.rejects(r.explore({ by: 'x' }), { code: 'RSI_ROUND_UNREADABLE' })
         assert.strictEqual(codeOf(() => r.addToRound({ spec: ADD_SPEC })), 'RSI_ROUND_UNREADABLE')
         assert.ok(!fs.existsSync(fdOf(root, 3)), '不開新輪')
@@ -287,6 +290,19 @@ describe('輪內續跑之修正(rs1089b:F1–F17、Q1–Q3)', function () {
         let a = r.addToRound({ spec: ADD_SPEC })
         fs.writeFileSync(path.join(fdOf(root, 2), 'add', a.file.replace(/\.json$/, '.result.json')), 'x{')
         assert.strictEqual(codeOf(() => r.resumableRound()), 'RSI_ROUND_UNREADABLE', '加派結果損毀 ⇒ 不當作無')
+    })
+    it('RF09b plan.json 檔首帶 BOM ⇒ 照讀(可接續之輪與不帶 BOM 者同);讀檔失敗(路徑為資料夾)⇒ 仍帶 cause', async function () {
+        let { root, fpLog } = dirs('rf09b')
+        let { r } = await paused(root, fpLog)
+        let fpPlan = path.join(fdOf(root, 2), 'plan.json')
+        let good = fs.readFileSync(fpPlan, 'utf8')
+        let want = r.resumableRound()
+        assert.ok(want, '前提:有可接續之輪')
+        fs.writeFileSync(fpPlan, `\ufeff${good}`)
+        assert.deepStrictEqual(r.resumableRound(), want)
+        fs.rmSync(fpPlan); fs.mkdirSync(fpPlan)
+        let e = errOf(() => r.resumableRound())
+        assert.deepStrictEqual([e && e.code, e && e.cause && e.cause.code], ['RSI_ROUND_UNREADABLE', 'EISDIR'])
     })
 
     it('RF10 F10:受理加派時 gates.pre 拋錯 ⇒ 該筆記 admitError(不帶錯誤內容), 本輪照常;addToRound 同碼', async function () {

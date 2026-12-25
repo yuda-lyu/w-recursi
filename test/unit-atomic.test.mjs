@@ -236,14 +236,18 @@ describe('core/jsonl:原子寫檔(2026-09-24;某次實測重現之鎖外讀競�
             assert.strictEqual(fs.readFileSync(fp, 'utf8'), `${text ?? ''}${rowsOf(i).map((r) => JSON.stringify(r)).join('\n')}\n`, name)
         }
     })
-    it('AT16 appendLine / dropTornTail:讀不到檔尾(非檔案不存在)⇒ 拋出原錯而不附寫;dropTornTail 之回傳與截斷位置;不留開啟之檔', () => {
+    it('AT16 appendLine / dropTornTail:開不起檔(非檔案不存在)⇒ appendLine 拋固定訊息帶原 code、dropTornTail 拋原錯, 皆不寫;dropTornTail 之回傳與截斷位置;不留開啟之檔', () => {
         //檔存在而開不起來(注入:對該檔之 openSync 拋 EPERM)⇒ 不當成「不缺換行」而附寫
         let fp = path.join(t.dir, 'at16.jsonl')
         fs.writeFileSync(fp, '{"a":1}\n{"a":')
         let orig = fs.openSync
-        fs.openSync = function (p, ...rest) { if (String(p) === fp && rest[0] === 'r') { throw Object.assign(new Error('EPERM: injected'), { code: 'EPERM' }) } return orig.call(this, p, ...rest) }
-        try { assert.throws(() => J.appendLine(fp, '{}'), (e) => e.code === 'EPERM') }
-        finally { fs.openSync = orig }
+        let inject = (flag, f) => {
+            fs.openSync = function (p, ...rest) { if (String(p) === fp && rest[0] === flag) { throw Object.assign(new Error('EPERM: injected'), { code: 'EPERM' }) } return orig.call(this, p, ...rest) }
+            try { f() }
+            finally { fs.openSync = orig }
+        }
+        inject('a+', () => assert.throws(() => J.appendLine(fp, '{}'), { message: 'appendLine: can not append line', code: 'EPERM' }))
+        inject('r', () => assert.throws(() => J.dropTornTail(fp), { message: 'EPERM: injected', code: 'EPERM' }))
         assert.strictEqual(fs.readFileSync(fp, 'utf8'), '{"a":1}\n{"a":')
         //截斷位置以位元組計(前列含中文)
         let fpT = path.join(t.dir, 'at16t.jsonl')
@@ -348,5 +352,152 @@ describe('core/jsonl:原子寫檔(2026-09-24;某次實測重現之鎖外讀競�
         finally {
             fs.readFileSync = orig
         }
+    })
+
+    //appendLine 之契約(規則帳本 REC-02;wsemi fsAppendLine):可寫者之結果、拒收者不寫、錯誤只帶固定訊息與系統錯誤碼;一格一案, 使改前各格之紅各自可見
+    let seqFp = 0
+    let newFp = (...parts) => path.join(t.dir, `at21_${++seqFp}`, ...parts)
+    let putFp = (text, name = 'zzFILEzz.jsonl') => {
+        let fp = newFp(name)
+        fs.mkdirSync(path.dirname(fp), { recursive: true })
+        fs.writeFileSync(fp, text)
+        return fp
+    }
+    //錯誤:訊息全等、code 全等(不帶者無此鍵)、不帶 path 與 cause、印出者不含檔名
+    let refused = (f, message, code) => {
+        assert.throws(f, (e) => {
+            assert.ok(e instanceof Error)
+            assert.strictEqual(e.message, message)
+            assert.deepStrictEqual(Object.keys(e), code === undefined ? [] : ['code'], '只帶系統錯誤碼')
+            assert.strictEqual(e.code, code)
+            assert.ok(!('path' in e) && !('cause' in e))
+            assert.ok(!util.inspect(e).includes('zzFILEzz'), util.inspect(e))
+            return true
+        })
+    }
+    it('AT21 appendLine(對照):回傳 undefined;檔尾缺換行先補一個;CRLF 檔之既有位元組不變', () => {
+        for (let [text, want] of [['a\n', 'a\nx\n'], ['a', 'a\nx\n'], ['a\r\nb', 'a\r\nb\nx\n'], ['a\r\n', 'a\r\nx\n'], ['', 'x\n']]) {
+            let fp = putFp(text)
+            assert.strictEqual(J.appendLine(fp, 'x'), undefined)
+            assert.strictEqual(fs.readFileSync(fp, 'utf8'), want, JSON.stringify(text))
+        }
+    })
+    it('AT22 appendLine:上層資料夾(兩層)不存在 ⇒ 自動建立而寫入', () => {
+        let fp = newFp('a', 'b', 'c.jsonl')
+        J.appendLine(fp, 'x')
+        assert.strictEqual(fs.readFileSync(fp, 'utf8'), 'x\n')
+    })
+    it('AT23 appendLine:text 為字串陣列 ⇒ 每個元素一列', () => {
+        let fp = putFp('a')
+        J.appendLine(fp, ['x', 'y'])
+        assert.strictEqual(fs.readFileSync(fp, 'utf8'), 'a\nx\ny\n')
+    })
+    const MSG_EOL = 'appendLine: invalid text: must not contain a CR or LF character'
+    const MSG_TEXT = 'appendLine: invalid text: must be a non-empty string or a non-empty array of non-empty strings'
+    for (let [name, v, msg] of [
+        ['含 LF', 'a\nb', MSG_EOL], ['含 CR', 'a\rb', MSG_EOL], ['含 CRLF', 'a\r\nb', MSG_EOL], ['尾端帶 LF', 'a\n', MSG_EOL],
+        ['空字串', '', MSG_TEXT], ['數字', 5, MSG_TEXT], ['undefined', undefined, MSG_TEXT], ['null', null, MSG_TEXT], ['空陣列', [], MSG_TEXT],
+        ['陣列之第 2 項含 LF', ['a', 'b\nc'], 'appendLine: invalid text[1]: must not contain a CR or LF character'],
+    ]) {
+        it(`AT24 appendLine:text 為${name} ⇒ 拋固定訊息(無 code);既有檔不變、無檔者不建立亦不建上層資料夾`, () => {
+            let fp = putFp('a\nhalf'), fpNone = newFp('zzFILEzz.jsonl')
+            refused(() => J.appendLine(fp, v), msg)
+            assert.strictEqual(fs.readFileSync(fp, 'utf8'), 'a\nhalf')
+            refused(() => J.appendLine(fpNone, v), msg)
+            assert.ok(!fs.existsSync(path.dirname(fpNone)))
+        })
+    }
+    it('AT25 appendJsonl(fp, undefined) ⇒ 同 appendLine 之固定訊息, 檔案不變', () => {
+        let fp = putFp('{"a":1}\n')
+        refused(() => J.appendJsonl(fp, undefined), MSG_TEXT)
+        assert.strictEqual(fs.readFileSync(fp, 'utf8'), '{"a":1}\n')
+    })
+    const MSG_FAIL = 'appendLine: can not append line'
+    //讀寫失敗以注入造成:對 fs 之同名方法換上替身, 只在該次呼叫期間
+    let withFs = (key, f, run) => {
+        let orig = fs[key]
+        fs[key] = f(orig)
+        try { return run() }
+        finally { fs[key] = orig }
+    }
+    let boom = (code) => () => () => { throw Object.assign(new Error(`${code}: injected zzFILEzz`), { code, errno: -1, syscall: 'x', path: 'zzFILEzz' }) }
+    for (let [name, key, f, code] of [
+        ['讀檔尾失敗', 'readSync', boom('EIO'), 'EIO'], ['寫入失敗', 'writeSync', boom('ENOSPC'), 'ENOSPC'],
+        ['讀檔尾得 0 位元組(非系統錯誤)', 'readSync', () => () => 0, undefined],
+        ['只寫入一部分(非系統錯誤)', 'writeSync', (orig) => (fd, buf, off, len, pos) => orig(fd, buf, off, len - 1, pos), undefined],
+    ]) {
+        it(`AT26 appendLine:${name} ⇒ 拋固定訊息, ${code ? `只帶 code ${code}` : '無 code'};既有內容不變`, () => {
+            let fp = putFp('{"a":1}\n')
+            withFs(key, f, () => refused(() => J.appendLine(fp, '{"b":1}'), MSG_FAIL, code))
+            assert.strictEqual(fs.readFileSync(fp, 'utf8'), name.startsWith('只寫入') ? '{"a":1}\n{"b":1}' : '{"a":1}\n')
+        })
+    }
+    for (let [name, mk, code] of [
+        ['直接上層為檔案', (fp) => path.join(fp, 'zzFILEzz.jsonl'), 'EEXIST'], ['更上層為檔案', (fp) => path.join(fp, 'b', 'zzFILEzz.jsonl'), 'ENOTDIR'],
+        ['路徑為資料夾', (fp) => path.dirname(fp), 'EISDIR'],
+    ]) {
+        it(`AT27 appendLine:${name} ⇒ 拋固定訊息, 只帶 code ${code};既有檔不變`, () => {
+            let fp = putFp('a\n')
+            refused(() => J.appendLine(mk(fp), 'x'), MSG_FAIL, code)
+            assert.strictEqual(fs.readFileSync(fp, 'utf8'), 'a\n')
+            assert.deepStrictEqual(fs.readdirSync(path.dirname(fp)), [path.basename(fp)])
+        })
+    }
+    const NOT_STR = 'must be a non-empty string', NOT_FILE = 'must be a file path'
+    for (let [name, mk, why] of [
+        ['空字串', () => '', NOT_STR], ['含 NUL', (fp) => `${fp}\0x`, 'must not contain a NUL character'], ['「.」', () => '.', NOT_FILE],
+        ['以 / 結尾', (fp) => `${fp}/`, NOT_FILE], ['以 \\ 結尾', (fp) => `${fp}\\`, NOT_FILE], ['Buffer', (fp) => Buffer.from(fp), NOT_STR],
+    ]) {
+        it(`AT28 appendLine:路徑為${name} ⇒ 拋 appendLine: invalid fp(無 code), 不寫`, () => {
+            let fp = putFp('a\n')
+            refused(() => J.appendLine(mk(fp), 'x'), `appendLine: invalid fp: ${why}`)
+            assert.strictEqual(fs.readFileSync(fp, 'utf8'), 'a\n')
+            assert.deepStrictEqual(fs.readdirSync(path.dirname(fp)), [path.basename(fp)])
+        })
+    }
+    //套件自寫之紀錄檔寫不進時指名是哪個檔(規則帳本 REC-02):<上層資料夾名>/<檔名> 寫不進(<原因>)<說明>;各呼叫處之接線案在 unit-auto、unit-store、unit-worker
+    it('AT29 appendLineNamed、appendJsonlNamed:寫得進 ⇒ 結果同 appendLine、appendJsonl(回 undefined、檔尾缺換行先補)', () => {
+        let fp = putFp('{"a":1}')
+        assert.strictEqual(J.appendLineNamed(fp, '{"b":2}', ';說明'), undefined)
+        assert.strictEqual(J.appendJsonlNamed(fp, { c: 3 }), undefined)
+        assert.strictEqual(fs.readFileSync(fp, 'utf8'), '{"a":1}\n{"b":2}\n{"c":3}\n')
+    })
+    for (let [name, key, f, code, why] of [
+        ['系統錯誤', 'writeSync', boom('ENOSPC'), 'ENOSPC', 'ENOSPC'],
+        ['只寫入一部分(無錯誤碼)', 'writeSync', (orig) => (fd, buf, off, len, pos) => orig(fd, buf, off, len - 1, pos), undefined, MSG_FAIL],
+    ]) {
+        it(`AT30 appendLineNamed、appendJsonlNamed:${name} ⇒ 訊息指名上層資料夾名與檔名, ${code ? '保留 code' : '無 code'}, 不帶完整路徑與 cause`, () => {
+            let fp = newFp('policies', 'x.jsonl')
+            fs.mkdirSync(path.dirname(fp), { recursive: true })
+            withFs(key, f, () => {
+                refused(() => J.appendLineNamed(fp, 'x'), `policies/x.jsonl 寫不進(${why})`, code)
+                refused(() => J.appendLineNamed(fp, 'x', ';說明'), `policies/x.jsonl 寫不進(${why});說明`, code)
+                refused(() => J.appendJsonlNamed(fp, { a: 1 }), `policies/x.jsonl 寫不進(${why})`, code)
+            })
+        })
+    }
+    it('AT30b appendJsonlNamed:寫域守門與序列化之錯誤原樣拋出, 不改寫為「寫不進」', () => {
+        let fp = newFp('policies', 'x.jsonl')
+        let boomRow = new Error('列之存取器')
+        let row = {
+            get a() {
+                throw boomRow
+            }
+        }
+        assert.throws(() => J.appendJsonlNamed(fp, row), (e) => e === boomRow)
+        let old = process.env.RSI_WRITE_ROOT
+        process.env.RSI_WRITE_ROOT = newFp('allowed')
+        try {
+            assert.throws(() => J.appendJsonlNamed(fp, { a: 1 }), (e) => e.code === 'ERSI_WRITE_ROOT' && e.message.includes(`:appendJsonl 之目標 ${path.resolve(fp)} `))
+        }
+        finally {
+            if (old === undefined) {
+                delete process.env.RSI_WRITE_ROOT
+            }
+            else {
+                process.env.RSI_WRITE_ROOT = old
+            }
+        }
+        assert.ok(!fs.existsSync(path.dirname(fp)))
     })
 })

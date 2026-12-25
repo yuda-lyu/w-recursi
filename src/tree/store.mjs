@@ -15,7 +15,7 @@ import keys from 'lodash-es/keys.js'
 import size from 'lodash-es/size.js'
 import uniq from 'lodash-es/uniq.js'
 import { withLock } from '../core/lock.mjs'
-import { readJsonl, writeJsonl, appendJsonl, dropTornTail, parseJsonText, writeFileAtomic } from '../core/jsonl.mjs'
+import { readJsonl, writeJsonl, appendJsonlNamed, dropTornTail, parseJsonText, writeFileAtomic } from '../core/jsonl.mjs'
 import { specHash, nowIso } from '../core/canonical.mjs'
 import { pidAlive } from '../core/proc.mjs'
 import { readerOf, strictChildPath } from '../core/optNum.mjs'
@@ -62,7 +62,7 @@ export const FRONTIER_BLOCKED = 'blocked'
  *
  * @param {Object} o 輸入 { paths:Object(makePaths 之回傳,必填), domain:Object(summarize、carrierOf、indexExtra 等鉤子), claims:Object(staleMs) };claims 與 reclaimStale(opt) 之 opt:null / 未給 = 未給,給了而非一般物件 ⇒ 拋錯
  * @returns {Object} 回傳 { paths, fpNode, getNode, hasNode, putNode(node, { skipIfStatus }), updateNode(id, fn), claimNodes(items, { round, by }), setStatus(ids, status, opt), reclaimStale(opt), resumeClaims(ids, { round, by, isLive, rerun, guard }), peekResume(ids, { round, isLive, rerun }), listIndex, indexRowOf, loadNodes(pred), listFrontier, pushFrontier(items), markFrontier(hashes, status), resolveFrontier(outcomes, opt), claimFrontier(hash, by, opt), releaseFrontier(hash, by, status, opt), listLore, appendLore(row), lock(fn, name) }
- * @throws {Error} claims 給了而非一般物件、claims.staleMs 給了而無效時拋出;讀取節點檔時(getNode / loadNodes 等)內容毀損 ⇒ 拋出「<檔> 解壓失敗」或「<檔> 非 JSON」;寫入節點檔時(putNode / claimNodes / updateNode 等)id 非單一檔名片段(含 / \、為 ".."、空、含 NUL 或孤立代理碼元)⇒ 拋出,不寫出 nodes 夾外
+ * @throws {Error} claims 給了而非一般物件、claims.staleMs 給了而無效時拋出;讀取節點檔時(getNode / loadNodes 等)內容毀損 ⇒ 拋出「<檔> 解壓失敗」或「<檔> 非 JSON」;寫入節點檔時(putNode / claimNodes / updateNode 等)id 非單一檔名片段(含 / \、為 ".."、空、含 NUL 或孤立代理碼元)⇒ 拋出,不寫出 nodes 夾外;appendLore 寫不進 ⇒ 拋出「tree/lore.jsonl 寫不進(<錯誤碼>)」並帶 code
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -404,7 +404,7 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     //lore(方向性經驗之資料;只追加)
     //  追加前先移除前次追加中斷所留之檔尾半列(持 lore 鎖 ⇒ 非他程序正在寫之列):留著則其後追加使之成為中間壞列, listLore 即拋錯
     let listLore = () => readJsonl(paths.lore)
-    let appendLore = (row) => { paths.ensure(); return lock(() => { let r = { ...row, addedAt: nowIso() }; dropTornTail(paths.lore); appendJsonl(paths.lore, r); return r }, 'lore') }
+    let appendLore = (row) => { paths.ensure(); return lock(() => { let r = { ...row, addedAt: nowIso() }; dropTornTail(paths.lore); appendJsonlNamed(paths.lore, r); return r }, 'lore') }
 
     let loadNodes = (pred = null) => compact(listIndex().filter((r) => !pred || pred(r)).map((r) => readNode(r.id)))
 

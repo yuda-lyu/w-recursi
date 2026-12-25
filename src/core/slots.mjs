@@ -2,7 +2,6 @@ import fs from 'fs'
 import path from 'path'
 import { sleepMs } from './lock.mjs'
 import { pidAlive, readOwner, newToken, ownerLine, ownedBy, waitNote } from './proc.mjs'
-import { parseCli, isMainModule } from './cli.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 
@@ -23,7 +22,7 @@ import getOptReader from 'wsemi/src/getOptReader.mjs'
 //    輔助夾(s{i}.tmp- / .rel- / .dead-<pid>.…)之殘留(程序於建槽 / 刪除中途死亡):取槽與 reclaimDeadSlots 時刪**名內 pid 已死**者 —— 依 pid, 不依時間(存活者之建槽不論多慢皆不動)
 //    相容:舊形之槽(無 owner 之 s{i}:舊碼建槽之瞬間 / 舊碼之殘留 / 釋放時刪 owner 後之瞬間)照舊以 2 秒寬限判死;輔助夾不計入占用、maxOfDir(只認 s{i})
 //  等待:逾 waitLogMs(預設 60 秒)起, 每 waitLogMs 以 stderr 同步寫一行(已等秒數、各槽持有者), 免 1 ~ 3 小時之等待無聲
-//  查詢 / 回收(2026-09-25):node w-recursi/src/core/slots.mjs --status <dir> [--max N] | --reclaim <dir> [--max N](未帶 --max ⇒ maxOfDir)
+//  查詢 / 回收之命令列(core/slotsCli.mjs):node w-recursi/src/core/slotsCli.mjs --status <dir> [--max N] | --reclaim <dir> [--max N](未帶 --max ⇒ maxOfDir)
 //  上限之記錄(2026-09-25;某次回報:CLI 未帶 --max 時印預設 8, 而領域實際上限 10 ⇒ s8 / s9 不顯示、不回收, 他 agent 誤判已滿)
 //    取槽時把本次 max 記於 dir/.max(內容不同才寫);maxOfDir = max(.max 記錄 或 預設, 現存最大槽號 + 1)
 export { pidAlive }
@@ -356,18 +355,3 @@ export let reclaimDeadSlots = (dir, opt = {}) => {
 }
 
 export default { acquireSlots, tryAcquireSlots, releaseSlots, slotsInUse, slotsStatus, reclaimDeadSlots, slotAuxOf, pidAlive, maxOfDir }
-
-if (isMainModule(import.meta.url)) {
-    //參數經 core/cli.mjs(2026-09-26):未知 / 位置參數 / 值錯 exit 2
-    const USAGE = '用法:node w-recursi/src/core/slots.mjs --status <dir> [--max N] | --reclaim <dir> [--max N](未帶 --max ⇒ 取槽時所記之上限 / 現存最大槽號 + 1 / 8 之大者)'
-    let { values: V } = parseCli(process.argv.slice(2), { name: 'w-recursi/src/core/slots.mjs', usage: USAGE, options: { status: { type: 'str' }, reclaim: { type: 'str' }, max: { type: 'int', min: 1, max: 1024 } } })
-    if (!!V.status === !!V.reclaim) { console.error(`須 --status <dir> 或 --reclaim <dir> 之一(未執行任何動作)\n${USAGE}`); process.exit(2) }
-    let dir = V.status || V.reclaim
-    let max = V.max ?? maxOfDir(dir)
-    if (V.reclaim) { console.log(`回收死槽 ${reclaimDeadSlots(dir, { max })} 個`) }
-    let st = slotsStatus(dir, { max })
-    console.log(`槽位 ${dir}:占用 ${st.filter((s) => !s.dead).length} / ${max}${st.some((s) => s.dead) ? `(另有死槽 ${st.filter((s) => s.dead).length}, 取槽時自動回收;或加 --reclaim)` : ''}`)
-    for (let s of st) { console.log(`  ${s.slot} pid ${s.pid} ${s.alive ? '存活' : '已死'}${s.stale ? '(持有逾 6 小時)' : ''} ${s.at || ''}`) }
-    let aux = slotAuxOf(dir)
-    if (aux.length) { console.log(`  輔助夾 ${aux.length}(建槽暫存 / 釋放 / 回收之中途;名內 pid 已死者 ${aux.filter((x) => !x.alive).length}, 取槽或 --reclaim 時刪):${aux.map((x) => `${x.name.slice(0, 40)}${x.alive ? '' : '(已死)'}`).join(' ')}`) }
-}

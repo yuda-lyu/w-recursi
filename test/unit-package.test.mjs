@@ -7,6 +7,7 @@
 //   node 內建模組一律無 node: 前綴,且與 toolg/gDistRollup.mjs 之 external / globals 清單一致
 //   (wsemi 之引用限 getTrace〔觀察回調〕、iseint〔整數設定鍵與命令列 int 之判定〕、isPathInside〔cli --out 守門、寫域守門與 job tag 之路徑內判定〕、isFileName〔鎖名與節點 id 之單一檔名片段判定(core/optNum.strictChildPath)〕、
 //    isPidAlive〔行程存活判定〕、isenum〔數值設定鍵之有效數字判定〕、getOptReader〔決定刪除時機之鍵與其所屬 opt / cfg 節之嚴格讀取(core/optNum.readerOf)〕、isPlainObj〔--args-file 內容之一般物件判定〕、isestr、isstr、isfun、
+//    strOneline、mdTable、mdQuote、mdGetSections〔Markdown 之單行值、表格、引用區塊、切章(REC-27)〕、fsAppendLine 與 chkFsResult〔附加一列(core/jsonl.appendLine;REC-02)〕、
 //    fsDeleteFolderSafe〔工作夾刪除〕、fsIsFile〔cli --config 之檔之有無〕、fsIsSameFile〔進入點判定(core/cli.isMainModule)〕、fsReadJson〔--args-file 之讀取〕、genID 與 execProcessList 等單一實作;排程第 951 項)
 // ③ npm 打包清單(npm pack --dry-run):含 sgud/ 四份索引、test/tools/ 全部檔、聚合入口、README、LICENSE、package.json;不含 CLAUDE*.md、tmp、test/_tmp、node_modules
 // ④ 範例 g.mjs 離線可直接執行(不連網),輸出與檔末 // => 逐行相符,README 之 Example 含 g.mjs 全文
@@ -118,10 +119,10 @@ describe('unit-package', function() {
             assert.ok(!gi.some((l) => /^\/?(src|dist|toolg|docs)\/?$/.test(l) || /^\/?test(\/tools)?\/?$/.test(l)), '.gitignore 不得排除 src、dist、toolg、docs、test、test/tools')
         })
 
-        it('REC-19 深層路徑穩定:src/ 全部 35 檔與 test/tools/toy.mjs、toyArms.mjs 皆在原路徑(使用端以路徑深層匯入,不得改名、搬動)', () => {
+        it('REC-19 深層路徑穩定:src/ 全部 36 檔與 test/tools/toy.mjs、toyArms.mjs 皆在原路徑(使用端以路徑深層匯入,不得改名、搬動)', () => {
             const STABLE = [
                 'src/index.mjs', 'src/protocol.mjs', 'src/WRecursi.mjs', 'src/cli.mjs',
-                ...['canonical', 'cli', 'domainContract', 'hookResult', 'jsonl', 'lock', 'optNum', 'paths', 'proc', 'slots', 'writeRoot'].map((n) => `src/core/${n}.mjs`),
+                ...['canonical', 'cli', 'domainContract', 'hookResult', 'jsonl', 'lock', 'optNum', 'paths', 'proc', 'slots', 'slotsCli', 'writeRoot'].map((n) => `src/core/${n}.mjs`), //slotsCli 2026-12-25 新增(槽位命令列自 slots.mjs 移出)
                 ...['alias', 'node', 'store', 'view'].map((n) => `src/tree/${n}.mjs`),
                 ...['arms', 'governance', 'operators', 'policyV0', 'turning'].map((n) => `src/search/${n}.mjs`),
                 ...['auto', 'explore', 'generation', 'policyDev', 'report', 'resume', 'status'].map((n) => `src/loop/${n}.mjs`), //resume 2026-12-12 新增(REC-24)
@@ -129,8 +130,9 @@ describe('unit-package', function() {
                 ...['runner', 'worker'].map((n) => `src/eval/${n}.mjs`),
                 'test/tools/toy.mjs', 'test/tools/toyArms.mjs',
             ]
-            assert.strictEqual(STABLE.length, 37)
+            assert.strictEqual(STABLE.length, 38)
             assert.deepStrictEqual(STABLE.filter((f) => !fs.existsSync(path.join(ROOT, f))), [])
+            assert.deepStrictEqual(srcFiles().filter((f) => !STABLE.includes(f)), [], 'src/ 之檔皆在清單內')
         })
 
         it('根目錄範本檔與 toolg/ 標準檔齊備;toolg/ 只有標準六支', () => {
@@ -144,7 +146,7 @@ describe('unit-package', function() {
     })
 
     describe('② 依賴對帳與按需引入', () => {
-        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 delay、execProcessList、fsDeleteFolderSafe、fsIsFile、fsIsSameFile、fsReadJson、genID、getOptReader、getTrace、isestr、iseint、isfun、isPathInside、isFileName、isPidAlive、isenum、isPlainObj、isstr);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
+        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 chkFsResult、delay、execProcessList、fsAppendLine、fsDeleteFolderSafe、fsIsFile、fsIsSameFile、fsReadJson、genID、getOptReader、getTrace、isestr、iseint、isfun、isPathInside、isFileName、isPidAlive、isenum、isPlainObj、isstr、mdGetSections、mdQuote、mdTable、strOneline);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
             let bare = bareOf(srcFiles())
             let pkgs = new Set([...bare.keys()].filter((s) => !isBuiltin(s)).map(pkgNameOf))
             //2026-11-14:wsemi 只用觀察回調之單一實作 wsemi/src/getTrace.mjs(計時器相關函數之制式;core/jsonl 之 writeFileAtomic)
@@ -159,7 +161,8 @@ describe('unit-package', function() {
             //2026-12-21:同步等待改用 delay 之 useSync(不自寫 Atomics.wait)
             //2026-12-24:進入點判定用 fsIsSameFile(比對實際檔案,經目錄連結執行亦成立),--args-file 用 fsReadJson(去 BOM、錯誤為固定訊息);
             //  cli 之 --config 之檔是否存在用 fsIsFile(followLink)
-            let WSEMI = ['delay', 'execProcessList', 'fsDeleteFolderSafe', 'fsIsFile', 'fsIsSameFile', 'fsReadJson', 'genID', 'getOptReader', 'getTrace', 'iseint', 'isenum', 'isestr', 'isFileName', 'isfun', 'isPathInside', 'isPidAlive', 'isPlainObj', 'isstr']
+            //2026-12-25:Markdown 之單行值、表格、引用區塊、切章用 strOneline、mdTable、mdQuote、mdGetSections(不自寫);附加一列用 fsAppendLine 與 chkFsResult(失敗之訊息固定而不含路徑)
+            let WSEMI = ['chkFsResult', 'delay', 'execProcessList', 'fsAppendLine', 'fsDeleteFolderSafe', 'fsIsFile', 'fsIsSameFile', 'fsReadJson', 'genID', 'getOptReader', 'getTrace', 'iseint', 'isenum', 'isestr', 'isFileName', 'isfun', 'isPathInside', 'isPidAlive', 'isPlainObj', 'isstr', 'mdGetSections', 'mdQuote', 'mdTable', 'strOneline']
             assert.deepStrictEqual([...pkgs].sort(), ['lodash-es', 'wsemi'], `src/ 只應引用 lodash-es 與 wsemi(${WSEMI.join('、')})`)
             assert.deepStrictEqual([...bare.keys()].filter((s) => pkgNameOf(s) === 'wsemi').sort(), WSEMI.map((f) => `wsemi/src/${f}.mjs`).sort(), `wsemi 只引用 ${WSEMI.join('、')}`)
             for (let f of WSEMI) { assert.doesNotThrow(() => import.meta.resolve(`wsemi/src/${f}.mjs`), f) }
@@ -188,6 +191,23 @@ describe('unit-package', function() {
             }
             assert.deepStrictEqual(bad, [])
             assert.ok(n >= 40, `單函數路徑數過少:${n}`)
+        })
+
+        // 規則:打包成單檔後 import.meta.url 即產物本身,聚合入口匯入圖內若有「直接執行才跑」之命令列,執行產物時即誤起;命令列只置於 src/cli.mjs、src/core/slotsCli.mjs、src/eval/worker.mjs 等不被匯入之檔
+        it('自 src/WRecursi.mjs 走訪之靜態匯入圖(32 檔):除 core/cli.mjs(parseCli 與 isMainModule 之定義處)外,註解以外無 process.argv 與 isMainModule(', () => {
+            //去註解:字串(單、雙引號與模板)先行略過,其內之 // 與 /* 不當成註解
+            let bare = (s) => s.replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\[\s\S]|[^`\\])*`|\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (m) => (m.startsWith('/') ? ' ' : m))
+            let hits = (s) => /process\.argv|isMainModule\(/.test(bare(s))
+            assert.deepStrictEqual(['if (isMainModule(import.meta.url)) {}', 'let u = \'file:///\'; f(process.argv)', '//isMainModule(', '/* process.argv */ let a = 1', '/**\n * isMainModule(import.meta.url)\n */'].map(hits), [true, true, false, false, false], '掃描方法之正例與反例')
+            let seen = new Set(), stack = ['src/WRecursi.mjs']
+            while (stack.length) {
+                let f = stack.pop()
+                if (seen.has(f)) { continue }
+                seen.add(f)
+                for (let s of specifiersOf(bare(read(f)))) { if (s.startsWith('.')) { stack.push(path.posix.join(path.posix.dirname(f), s)) } }
+            }
+            assert.deepStrictEqual([...seen].filter((f) => f !== 'src/core/cli.mjs' && hits(read(f))), [])
+            assert.deepStrictEqual([seen.size, srcFiles().filter((f) => !seen.has(f)).sort()], [32, ['src/cli.mjs', 'src/core/slotsCli.mjs', 'src/eval/worker.mjs', 'src/search/policyV0.mjs']], '圖外者:三個命令列進入檔與以動態載入之起始策略')
         })
 
         it('gDistRollup 之 external 與 globals ＝ src/ 實用之 node 內建模組(由 src/ 推導,新增引用即自動納入)', () => {

@@ -49,7 +49,7 @@ import { makeTmp, FD_TEST } from './tools/tmpdir.mjs'
 //  CI17 決定刪除時機之 cfg 鍵:無效 ⇒ createRsi 組裝期拒絕(不建狀態根)
 //  CI18 生成標記與策略請求之有效期邊界(預設 24 小時);escalateRounds 有效值照用;minRounds 預設 3
 //  CI19 clearGenRequest 之第二參數非一般物件 ⇒ 拒絕且標記與殘鎖不動;只有 null / 未給 = 清除任何標記
-//  CI29 clearGenRequest 之選擇物件含未知之鍵 ⇒ 拒絕;所選(round / seen)皆未給 ⇒ 不刪
+//  CI29 clearGenRequest 之選擇物件含未知之鍵 ⇒ 拒絕;所選(round / seen)皆未給 ⇒ 不刪;CI29b debug、funLog 可給而不算對象
 //  CI30 runJobs 之路徑鍵(tmpDir、logDir、slots、slots.dir)給了而無效 ⇒ reject, 先於任何寫入(置檔尾)
 //  CI31 reclaimJobDirs 之 logDir / exclude 含 NUL ⇒ 拒絕且不刪
 //  CI32 createRsi / checkCfg / runnerOpt 之路徑鍵(root、tmpDir、runner.logDir)
@@ -598,7 +598,7 @@ describe('設定鍵之無效值處置', function () {
                     err = e
                 }
                 assert.ok(intact(), `#${i}:不得刪 / 改`)
-                assert.strictEqual(err && err.message, 'invalid opt: unknown key (allowed: round, seen)', `#${i}`)
+                assert.strictEqual(err && err.message, 'invalid opt: must only have keys round, seen', `#${i}`)
             }
         }
         //白名單內之鍵而所選皆未給(原:{ round: undefined } / {} ⇒ 無條件刪)
@@ -625,6 +625,24 @@ describe('設定鍵之無效值處置', function () {
         put()
         assert.strictEqual(rsi.clearGenRequest({ round: 'r002', seen: null }).cleared, false)
         assert.strictEqual(fs.existsSync(fp), true)
+    })
+    it('CI29b clearGenRequest 之 opt 可帶 debug、funLog:只給這兩鍵 ⇒ 視為未指定對象而不刪;與 round 併給 ⇒ 照 round 判', () => {
+        let rsi = createRsi({ root: dirs('ci29b'), domain: toy.makeDomain() }).init()
+        let fp = rsi.paths.genRequest
+        let put = () => fs.writeFileSync(fp, JSON.stringify({ at: new Date().toISOString(), round: 'r001' }))
+        put()
+        for (let v of [{ debug: true }, { funLog: () => {} }, { debug: true, funLog: () => {} }]) {
+            for (let call of [() => rsi.clearGenRequest(v), () => clearGenRequest(rsi, v)]) {
+                let r = call()
+                assert.deepStrictEqual([r.cleared, r.marker.round], [false, 'r001'])
+                assert.match(r.why, /未指定刪除對象/)
+                assert.strictEqual(fs.existsSync(fp), true)
+            }
+        }
+        assert.strictEqual(clearGenRequest(rsi, { round: 'r002', debug: true }).cleared, false)
+        assert.strictEqual(fs.existsSync(fp), true)
+        assert.strictEqual(clearGenRequest(rsi, { round: 'r001', debug: true }).cleared, true)
+        assert.strictEqual(fs.existsSync(fp), false)
     })
 
     it('CI20 reclaimStale 之 opt 非一般物件 ⇒ 拒絕且認領不動;null / 未給 = 實例值', () => {

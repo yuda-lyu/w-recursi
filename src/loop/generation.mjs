@@ -6,8 +6,11 @@ import isFunction from 'lodash-es/isFunction.js'
 import _round from 'lodash-es/round.js'
 import size from 'lodash-es/size.js'
 import some from 'lodash-es/some.js'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
+import mdGetSections from 'wsemi/src/mdGetSections.mjs'
+import strOneline from 'wsemi/src/strOneline.mjs'
 import { readerOf } from '../core/optNum.mjs'
 import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson } from '../core/jsonl.mjs'
@@ -15,6 +18,9 @@ import { nowIso } from '../core/canonical.mjs'
 import { pidAlive } from '../core/proc.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
 
+
+//單行列(清單)內之變動文字:值先轉字串再壓成單行(strOneline 對非字串回空字串;規則帳本 REC-27)
+let ol = (v) => strOneline(String(v))
 
 //欠額觸發生成(novelty debt):策略之新區域額度填不滿(前緣無可評估之 arm、載體皆已入樹、轉折點提取亦無新臂)⇒ 本輪必須「生成」
 //  生成 = 生成代理寫新的生成型算子 / 新載體 / 新條件變數(領域決定), 不是換參數再跑一輪;請求寫 rounds/rNNN/GENERATION_REQUEST.md, 全域只留一份(policies/.gen_request.json, TTL)
@@ -255,20 +261,21 @@ export let requestBaseOf = ({ debt, turning = null, plan = null, streak = 1, rep
     return [
         `# 生成請求(R2;本輪之新區域額度欠 ${debt.debt} / ${debt.need};全域同時只有一份)`, '',
         `- 觸發:策略之新區域額度填不滿(前緣無可評估 arm、載體皆已入樹${turning ? `、轉折點提取得 ${turning.proposals.length} 臂(邊 ${turning.nEdges}、有效轉折 ${turning.nProductive})` : ''});連續欠額 ${streak} 輪${streak >= escalateRounds ? ` ⇒ **已達 ${escalateRounds} 輪, 路線須重構(換載體 / 換終點層), 不得只換參數再跑**` : ''}`,
-        ...(replaced ? [`- 接手失效之全域標記:${replaced.round || '?'}(${replaced.at || '?'};${replaced.why})—— 該輪之請求未兌現, 由本輪承接`] : []), '',
+        ...(replaced ? [`- 接手失效之全域標記:${ol(replaced.round || '?')}(${ol(replaced.at || '?')};${ol(replaced.why)})—— 該輪之請求未兌現, 由本輪承接`] : []), '',
         '## 本輪必須做的事(缺一輪不算完成)', '',
         '1. 由下列前緣請求(依優先)或 lore 之重啟條件, 實作 **至少一個** 新的生成型算子 / 新載體 / 新條件變數, 以規格入樹(不是既有算子換參數).',
         '2. 入樹後在報告記:生成了什麼、依據哪個轉折 / 線索、預期它帶來哪一類新資訊.',
         '3. 若判斷無可生成(空間已飽和), 在報告明寫理由並登前緣 `blocked`, 供裁示.', '',
         '## 前緣之算子 / 終點請求', '',
-        ...(requests.length ? requests.map((q) => `- [${q.kind}] ${q.topic || ''} ${q.title || ''}(優先 ${q.priority ?? '-'};需 ${q.needs || '-'}):${q.reason || ''}`) : ['- (無;請自 lore 之重啟條件或本輪轉折點另立)']), '',
-        ...(turning && turning.avoid && turning.avoid.length ? ['## 負向轉折(施用後大幅變差;避免重複)', '', ...turning.avoid.map((a) => `- ${a.op} 於 ${a.parentId.slice(0, 6)} → ${a.childId.slice(0, 6)}(S ${a.gain > 0 ? '+' : ''}${_round(a.gain * 100)}%)`), ''] : []),
+        ...(requests.length ? requests.map((q) => `- [${ol(q.kind)}] ${ol(q.topic || '')} ${ol(q.title || '')}(優先 ${ol(q.priority ?? '-')};需 ${ol(q.needs || '-')}):${ol(q.reason || '')}`) : ['- (無;請自 lore 之重啟條件或本輪轉折點另立)']), '',
+        ...(turning && turning.avoid && turning.avoid.length ? ['## 負向轉折(施用後大幅變差;避免重複)', '', ...turning.avoid.map((a) => `- ${ol(a.op)} 於 ${a.parentId.slice(0, 6)} → ${a.childId.slice(0, 6)}(S ${a.gain > 0 ? '+' : ''}${_round(a.gain * 100)}%)`), ''] : []),
         ...(size(armsHint) ? ['## 臂目錄之待探索臂(狀態 sparse / proposed 且可選;落成方式與未用格點見各列;限臂之輪以 --use-arms <id,…>)', '', ...armsHint, ''] : []),
     ].join('\n')
 }
 //臂目錄之提示列(generationCheck / earlyEmbedOf 共用;無目錄 ⇒ null)
 let armsHintOf = (rsi) => (rsi && rsi.arms && rsi.arms.size ? rsi.arms.menuLines({ statuses: ['sparse', 'proposed'], selectable: true, withHeader: false }) : null)
-//請求文之「本輪必須做的事」段:標題列(引擎底稿與領域之改寫皆以 REQUEST_MUST_HEAD 起頭, 如領域之飽和模式段)起至下一個「## 」標題之前, 去尾空白;無此段 ⇒ null
+//請求文之「本輪必須做的事」段:標題列(引擎底稿與領域之改寫皆以 REQUEST_MUST_HEAD 起頭, 如領域之飽和模式段)起至下一個一級或二級標題之前, 去頭尾空白;無此段 ⇒ null
+//  標題依 Markdown 之規則判定(wsemi mdGetSections):程式碼區塊、引用、清單項與句中之「## 」不算標題;以前綴比對(底稿之標題另有說明文字)
 /**
  * 請求文「本輪必須做的事」段之標題(引擎底稿與領域之改寫皆以此起頭)
  *
@@ -276,7 +283,8 @@ let armsHintOf = (rsi) => (rsi && rsi.arms && rsi.arms.size ? rsi.arms.menuLines
  */
 export const REQUEST_MUST_HEAD = '## 本輪必須做的事'
 /**
- * 取請求文之「本輪必須做的事」段:標題列起至下一個「## 」標題之前,去尾空白;無此段 ⇒ null
+ * 取請求文之「本輪必須做的事」段:自該二級標題起,至下一個一級或二級標題之前(無則至文末),去頭尾空白;同名者取第一段;無此段 ⇒ null。
+ * 標題依 Markdown 之規則判定:程式碼區塊、引用、清單項內與句中之「## 」皆不算標題;文字以「本輪必須做的事」起頭即符合
  *
  * @param {*} text 輸入請求文
  * @returns {String|null} 回傳該段或 null
@@ -285,11 +293,8 @@ export const REQUEST_MUST_HEAD = '## 本輪必須做的事'
  * // => "## 本輪必須做的事\n\n1. a"
  */
 export let requestMustOf = (text) => {
-    let s = String(text ?? '')
-    let i = s.indexOf(REQUEST_MUST_HEAD)
-    if (i < 0) { return null }
-    let j = s.indexOf('\n## ', i + REQUEST_MUST_HEAD.length)
-    return (j >= 0 ? s.slice(i, j) : s.slice(i)).replace(/\s+$/, '')
+    let c = mdGetSections(text).find((x) => x.level === 2 && `## ${x.title}`.startsWith(REQUEST_MUST_HEAD))
+    return c ? c.text.trim() : null
 }
 //早退之現行文(2026-10-04):全域標記之請求文寫於持有輪(他輪夾;輪夾之所有權 ⇒ 不重寫, 標記之 at / round 亦不改),
 //  而其「本輪必須做的事」可早於本輪之升級(streak 跨過 escalateRounds)或領域之改寫(如前緣有 proposed 之 blocked 飽和標記 ⇒ 飽和模式)
@@ -402,14 +407,14 @@ export let generationCheck = (rsi, fdRound, { debt, turning = null, plan = null,
 //    ⇒ 只刪「標記.round === round」或「與 seen 同一份(at 與 round 皆同)」者:本輪之節點於計畫時即定, 計畫之後才出現之他輪標記不可能由本輪兌現
 //    opt 整個未給(undefined / null)⇒ 清除任何標記(供人工 / 外部工具);作廢輪次:clearGenRequest(rsi, { round: 'rNNN' }) 只刪該輪之標記
 //    給了物件即「只清所選者」(跨套件規格〈輸入參數之檢測機制〉§11 寫入或刪除目標之選擇;原讀不到鍵 / 鍵值為 undefined ⇒ 無條件刪):
-//      非一般物件(如 'r076' 代 { round })、含 round / seen 以外之鍵(如 { Round })⇒ 拒絕, 不刪
-//      round / seen 皆未給(如 {}、{ round: undefined })⇒ 不刪、不拋({ seen: 標記 } 而當下未見任何標記者為正當用法), why 寫明
+//      非一般物件(如 'r076' 代 { round })、含 round / seen 以外之鍵(如 { Round };各套件共通之 debug / funLog 除外)⇒ 拒絕, 不刪
+//      round / seen 皆未給(如 {}、{ round: undefined }、{ debug: true })⇒ 不刪、不拋({ seen: 標記 } 而當下未見任何標記者為正當用法), why 寫明
 //  回 { cleared, why, marker }
 /**
  * 清除全域生成請求標記(policies 鎖內):opt 整個未給 ⇒ 清除任何標記(供人工與外部工具);給了物件即只刪所選者 —— opt.round 給出 ⇒ 只刪該輪所寫者,opt.seen(本輪計畫當下所見之標記)⇒ 另刪與之同一份者,兩者皆未給(如 {}、{ round: undefined })⇒ 不刪;作廢輪次用 { round: "rNNN" }
  *
  * @param {Object} rsi 輸入實例
- * @param {Object} [opt=null] 輸入 { round:String, seen:Object };null / 未給 = 清除任何標記;給了而非一般物件(如以字串代 { round })、或含 round / seen 以外之鍵 ⇒ 拋錯,不刪
+ * @param {Object} [opt=null] 輸入 { round:String, seen:Object };null / 未給 = 清除任何標記;給了而非一般物件(如以字串代 { round })、或含 round、seen、debug、funLog 以外之鍵 ⇒ 拋錯,不刪;只給 debug、funLog 者視為未指定對象,不刪
  * @returns {Object} 回傳 { cleared, why, marker }
  * @throws {Error} opt 給了而非一般物件、或含未知之鍵時拋出(先於取鎖與任何刪除)
  * @example
@@ -445,11 +450,8 @@ export let clearGenRequest = (rsi, opt = null) => {
     let { paths } = rsi
     //刪除對象之選擇 ⇒ 非一般物件、含未知之鍵即拒, 先於取鎖(可回收殘鎖)與任何刪除;只有 opt 整個未給才是「清除任何標記」
     let all = opt === undefined || opt === null
-    readerOf(opt, 'opt')
+    getOptReader('w-recursi', opt, { name: 'opt', known: ['round', 'seen'], rejectUnknown: true })
     let o = opt ?? {}
-    if (Object.keys(o).some((k) => k !== 'round' && k !== 'seen')) {
-        throw new Error('invalid opt: unknown key (allowed: round, seen)')
-    }
     let round = get(o, 'round', null)
     let seen = get(o, 'seen', null)
     if (!all && round === null && seen === null) {

@@ -11,7 +11,7 @@ import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 //  原狀:各檔手寫 argOf / has ⇒ 未知旗標、拼錯、缺值、位置參數一律靜默忽略, 且值不驗
 //    (實例:領域 CLI 之 `status` 漏 --mode ⇒ 起整輪;某模式之 `--nodes a` 之 --nodes 被忽略 ⇒ 全樹處理;`--max-count abc` ⇒ NaN ⇒ 數量無上限;
 //     `evidence --flag ture` ⇒ 寫成 false;`--workers` 缺值 ⇒ NaN ⇒ 取槽無聲忙等)
-//  本檔:util.parseArgs(strict)之上加 ① 型別 / 範圍 ② 逐模式旗標集 ③ 位置參數預設拒絕 ④ --help / -h 印用法 exit 0 ⑤ 錯誤一律 stderr 一行 + 用法、exit 2(未做任何事)
+//  本檔:util.parseArgs(strict)之上加 ① 型別 / 範圍 ② 逐模式旗標集 ③ 位置參數預設拒絕 ④ --help / -h 印用法 exit 0 ⑤ 錯誤一律 stderr 一行 + 用法、exit 2(未做任何事)⑥ 同一選項只可給一次
 //  **訊息不回顯給入值**:只寫規則、允許集合、由 spec 定義之選項名、個數與位置(給入值可能為密語、路徑或檔案內容);鍵名與模式名以自有鍵判定(constructor 等原型鏈上之名非已知)
 //  **呼叫端須在載入重模組、寫任何東西之前呼叫**(help / 錯誤參數不得有副作用)
 //  選項型別:'flag'(開關, 無值)| 'str' | 'int'(十進位安全整數)| 'num'(有效數字:十進位寫法, 不收 0x10 等)| 'list'(逗號分隔、去空白、不得為空)| 'bool'(值只收 true / false)| 'enum'(配 values)
@@ -158,6 +158,7 @@ let coerce = (k, o, raw) => {
 /**
  * 各 CLI 之統一參數解析(util.parseArgs strict 之上加型別與範圍、逐模式可用旗標、位置參數預設拒絕、--help、--args-file):
  * 錯誤 ⇒ stderr 一行 + exit 2(未做任何事);呼叫端須在載入重模組與寫任何東西之前呼叫。
+ * 同一選項只可給一次(長名與短名混用、開關、清單皆然;清單以逗號給多個值),--help 除外;
  * 選項型別:flag | str | int(十進位安全整數)| num(有效數字)| list(逗號分隔)| bool(只收 true / false)| enum(配 values)
  *
  * @param {Array} argv 輸入參數陣列(如 process.argv.slice(2))
@@ -185,7 +186,7 @@ export let parseCli = (argv, spec, { exit = true } = {}) => {
     try { ({ args, at } = expandArgsFile(argv, spec)) }
     catch (e) { if (e instanceof CliError) { return fail(e.message) } throw e }
     let p
-    try { p = parseArgs({ args, options, strict: true, allowPositionals: true }) }
+    try { p = parseArgs({ args, options, strict: true, allowPositionals: true, tokens: true }) }
     catch (e) {
         //INVALID_OPTION_VALUE 之訊息只含已定義之選項名(缺值 / 旗標帶值), 併成一行照列;其餘之訊息會帶給入之旗標名 ⇒ 不列
         let msg = e.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' ? `第 ${ordOfUnknown(args, options, at)} 個引數為未知參數(可用:${[...keysOf(spec, modeKey), 'args-file', 'help'].map((k) => `--${k}`).join(' ')})`
@@ -199,6 +200,10 @@ export let parseCli = (argv, spec, { exit = true } = {}) => {
         process.exit(0)
     }
     try {
+        //同一選項逾一次(長名與短名、--k=v、開關、清單皆算)⇒ 拒:解析器只取最後一次, 先前所給者無聲失效
+        let names = p.tokens.filter((t) => t.kind === 'option').map((t) => t.name)
+        let dup = names.find((k, i) => names.indexOf(k) !== i)
+        if (dup) { throw new CliError(`--${dup} 只可給一次`) }
         //位置參數
         let pos = spec.positionals || { min: 0, max: 0 }
         if (p.positionals.length < (pos.min || 0) || p.positionals.length > (pos.max ?? 0)) {

@@ -21,6 +21,8 @@ import values from 'lodash-es/values.js'
 import { specHash } from '../core/canonical.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
+import mdTable from 'wsemi/src/mdTable.mjs'
+import strOneline from 'wsemi/src/strOneline.mjs'
 import { readerOf } from '../core/optNum.mjs'
 
 
@@ -78,31 +80,6 @@ const ID_RE = /^[A-Za-z][\w-]*$/
 const REALIZE_FIELD = { operator: 'op', fragment: 'mech', spec: 'path', carrier: 'name', generative: 'module', manual: 'how', origin: 'op' }
 const WHY_NO_ARM = '目錄無此臂'
 
-//—— 報告與選單之單行列(臂選單與 loop/report.mjs 共用):變動文字(領域、策略、設定、呼叫端或錯誤訊息)內之換行會截斷表格列與清單列 ⇒ 壓成一格空白;表格欄另處理 `|` ——
-/**
- * 轉為 Markdown 之單行文字(清單列、標題列用):含換行者依換行切段、各段去頭尾空白、去空段,以一格空白接回;不含換行者原樣(含頭尾空白)回傳
- *
- * @param {*} v 輸入值(以 String 轉文字)
- * @returns {String} 回傳單行文字
- * @example
- * console.log(mdLine('- 甲\r\n  乙\n\n丙'))
- * // => - 甲 乙 丙
- */
-export let mdLine = (v) => {
-    let s = String(v)
-    if (!/[\r\n]/.test(s)) { return s }
-    return s.split(/[\r\n]+/).map((x) => x.trim()).filter(Boolean).join(' ')
-}
-/**
- * 轉為 Markdown 表格之欄文字:同 mdLine 去除換行,另把欄分隔字元 | 換為 /
- *
- * @param {*} v 輸入值(以 String 轉文字)
- * @returns {String} 回傳欄文字
- * @example
- * console.log(mdCell('甲\r\n乙|丙'))
- * // => 甲 乙/丙
- */
-export let mdCell = (v) => mdLine(v).replace(/\|/g, '/')
 /**
  * 選臂被拒之列示文字(createRsi 之 cfg.arms.use 與 explore 之 opt.useArms 共用):目錄內之臂列 `<id>(<理由>)`;目錄無此臂者不回顯所給之 id,改列其於選臂清單之序(由 1 起)
  *
@@ -467,27 +444,27 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
         return { byArm: Object.fromEntries([...byArm].map(([id, c]) => [id, { ...c, byOp: Object.fromEntries(c.byOp) }])), unmapped: Object.fromEntries(unmapped), nNodes: (nodes || []).length }
     }
     let realizeText = (a) => (a.realize || []).map((r) => (r.kind === 'operator' ? r.op : r.kind === 'origin' ? `來源 ${r.op}` : r.kind === 'fragment' ? r.mech : r.kind === 'spec' ? r.path : r.kind === 'carrier' ? `載體 ${r.name}` : r.kind === 'generative' ? `${r.module}.mjs` : `(${r.how})`)).join(' / ')
-    //選單(markdown 列):每層一表;opt.coverage(coverage 之回傳)有則加覆蓋欄;opt.statuses / selectable 可篩
+    //選單(markdown 列, 一個元素一列):每層一表;標題、層名、算子名內之換行會截斷該列 ⇒ 各值經 strOneline、表格經 mdTable(規則帳本 REC-27);opt.coverage(coverage 之回傳)有則加覆蓋欄;opt.statuses / selectable 可篩
     let menuLines = ({ coverage: cov = null, statuses = null, selectable = null, title = D.menuTitle, withHeader = true } = {}) => {
         let L = []
-        if (withHeader) { L.push(mdLine(`# ${title}(${arms.length} 臂;可選 ${arms.filter(selectableOf).length};狀態:${map(countBy(arms, 'status'), (v, k) => `${k} ${v}`).join('、')})`), '', '選臂:`--use-arms <id,…>`(狀態 done 之臂須附 `--reopen <理由>`;blocked / 不可選者拒);多臂組合依所列次序施用各臂之算子。未用格點 = 目錄之 grid − used。覆蓋 = 節點 / 階 ≥ 1 / 階 ≥ 4(依 origin.arms ∪ origin.operator);特徵 = 規格含該臂特徵之節點。', '') }
+        if (withHeader) { L.push(`# ${strOneline(String(title))}(${arms.length} 臂;可選 ${arms.filter(selectableOf).length};狀態:${map(countBy(arms, 'status'), (v, k) => `${k} ${v}`).join('、')})`, '', '選臂:`--use-arms <id,…>`(狀態 done 之臂須附 `--reopen <理由>`;blocked / 不可選者拒);多臂組合依所列次序施用各臂之算子。未用格點 = 目錄之 grid − used。覆蓋 = 節點 / 階 ≥ 1 / 階 ≥ 4(依 origin.arms ∪ origin.operator);特徵 = 規格含該臂特徵之節點。', '') }
         let sel = list({ status: statuses, selectable })
         let layerKeys = uniq([...keys(layers), ...sel.map((a) => a.layer)])
         for (let lk of layerKeys) {
             let rows = sel.filter((a) => a.layer === lk)
             if (!rows.length) { continue }
-            L.push(mdLine(`## ${lk}. ${(Object.hasOwn(layers, lk) && layers[lk]) || ''}`), '', `| id | 狀態 | 可選 | 臂 | 落成 | 未用格點 | ${cov ? '覆蓋 | 特徵 | ' : ''}判定 / 重啟 |`, `|---|---|---|---|---|---|${cov ? '---|---|' : ''}---|`)
-            for (let a of rows) {
+            let cells = rows.map((a) => {
                 let un = unusedOf(a)
                 let unTxt = size(un) ? map(un, (v, k) => `${k}:${v.map((x) => JSON.stringify(x)).join(',')}`).join(';') : '—'
                 let c = cov && Object.hasOwn(cov.byArm || {}, a.id) ? cov.byArm[a.id] : null
-                L.push(`| ${a.id} | ${a.status} | ${selectableOf(a) ? '是' : '否'} | ${mdCell(a.title)} | ${mdCell(realizeText(a))} | ${mdCell(unTxt)} | ${cov ? `${c ? `${c.n}/${c.ge1}/${c.ge4}` : '-'} | ${c ? c.feature : '-'} | ` : ''}${mdCell(a.status === 'blocked' ? `封鎖:${a.blockedBy}` : `${a.verdict || ''}${a.reopen ? `;重啟:${a.reopen}` : ''}`)} |`)
-            }
-            L.push('')
+                return [a.id, a.status, selectableOf(a) ? '是' : '否', a.title, realizeText(a), unTxt, ...(cov ? [c ? `${c.n}/${c.ge1}/${c.ge4}` : '-', c ? c.feature : '-'] : []), a.status === 'blocked' ? `封鎖:${a.blockedBy}` : `${a.verdict || ''}${a.reopen ? `;重啟:${a.reopen}` : ''}`]
+            })
+            let heads = ['id', '狀態', '可選', '臂', '落成', '未用格點', ...(cov ? ['覆蓋', '特徵'] : []), '判定 / 重啟']
+            L.push(`## ${strOneline(String(lk))}. ${strOneline(String((Object.hasOwn(layers, lk) && layers[lk]) || ''))}`, '', ...mdTable(heads, cells).split('\n'), '')
         }
         //以 Object.entries 走訪:lodash map 遇算子名 length 會把整個物件當成類陣列
         let un = Object.entries((cov && cov.unmapped) || {})
-        if (un.length) { L.push(mdLine(`- 未對應任何臂之算子(origin.operator):${un.map(([k, v]) => `${k} ${v}`).join('、')}`), '') }
+        if (un.length) { L.push(`- 未對應任何臂之算子(origin.operator):${un.map(([k, v]) => `${strOneline(k)} ${v}`).join('、')}`, '') }
         return L
     }
     let menu = (opt = {}) => menuLines(opt).join('\n')

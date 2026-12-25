@@ -13,11 +13,12 @@ import mapValues from 'lodash-es/mapValues.js'
 import omit from 'lodash-es/omit.js'
 import omitBy from 'lodash-es/omitBy.js'
 import iseint from 'wsemi/src/iseint.mjs'
+import strOneline from 'wsemi/src/strOneline.mjs'
 import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson, writeFileAtomic } from '../core/jsonl.mjs'
 import { nowIso } from '../core/canonical.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
-import { catalogArmsOf, catalogLayersOf, validateCatalog, ARM_KEYS, mdLine } from './arms.mjs'
+import { catalogArmsOf, catalogLayersOf, validateCatalog, ARM_KEYS } from './arms.mjs'
 
 
 //治理(governance;2026-11-14,使用端 Gitea #138):搜尋之詞彙(臂目錄)再廣也是限制 —— 迴圈須能自己調整它, 而調整須經審定
@@ -356,10 +357,13 @@ export let nextLayerId = (catalog) => {
     throw new Error('nextLayerId: 層之代號已用完')
 }
 
-let lineOf = (x) => `〔${KIND_LABEL[x.kind] || x.kind}〕${x.arm ? `${x.arm} ` : ''}${x.title || ''}${x.layer ? `(層:${x.layer})` : ''}:${x.mechanism}${x.boundary ? `;與既有臂之界線:${x.boundary}` : ''}${x.evidence ? `(依據:${x.evidence})` : ''}${isArray(x.sources) && x.sources.length ? `(出處:${x.sources.join('、')})` : ''}`
-let whoOf = (x) => `${isNil(x.round) ? '' : `第 ${x.round} 輪;`}${x.from || '未註明'}`
+//單行列(清單)內之變動文字:值先轉字串再壓成單行(strOneline 對非字串回空字串;規則帳本 REC-27)
+let ol = (v) => strOneline(String(v))
+let kindOf = (x) => KIND_LABEL[x.kind] || ol(x.kind)
+let lineOf = (x) => `〔${kindOf(x)}〕${x.arm ? `${ol(x.arm)} ` : ''}${ol(x.title || '')}${x.layer ? `(層:${ol(x.layer)})` : ''}:${ol(x.mechanism)}${x.boundary ? `;與既有臂之界線:${ol(x.boundary)}` : ''}${x.evidence ? `(依據:${ol(x.evidence)})` : ''}${isArray(x.sources) && x.sources.length ? `(出處:${x.sources.map((s) => ol(s)).join('、')})` : ''}`
+let whoOf = (x) => `${isNil(x.round) ? '' : `第 ${ol(x.round)} 輪;`}${ol(x.from || '未註明')}`
 /**
- * 提案帳之渲染(markdown;純函式):待審在前(依編號)、已審定在後(依編號新者在前);每筆一列,欄內之換行壓成一格空白
+ * 提案帳之渲染(markdown;純函式):待審在前(依編號)、已審定在後(依編號新者在前);每筆一列,欄內之換行與連續空白壓成一格空白
  *
  * @param {Object} ledger 輸入提案帳 { seq, items }
  * @returns {String} 回傳 markdown
@@ -373,8 +377,8 @@ export let renderProposals = (ledger) => {
     let pend = items.filter((x) => x.status === 'pending')
     let done = items.filter((x) => x.status !== 'pending').reverse()
     let L = ['# 治理:提案帳', '', '> 由引擎產生,不手改(正本 proposals.json)。下層提案、主控審定;通過之臂目錄變更寫入 extensions.json,下一次組裝(或 reloadArms)起生效。', '']
-    L.push(`## 待審(${pend.length} 筆)`, '', pend.length ? pend.map((x) => mdLine(`- **${x.id}**(${whoOf(x)})${lineOf(x)}${x.note ? `〔${x.note}〕` : ''}`)).join('\n') : '(無)', '')
-    L.push(`## 已審定(${done.length} 筆;新者在前)`, '', done.length ? done.map((x) => mdLine(`- **${x.id}** 〔${STATUS_LABEL[x.status] || x.status}${get(x, 'decision.ref') ? ` ⇒ \`${x.decision.ref}\`` : ''}〕(${whoOf(x)};${KIND_LABEL[x.kind] || x.kind})${x.arm ? `${x.arm} ` : ''}${x.title || ''}:${String(x.mechanism).slice(0, 160)} —— 審定(${get(x, 'decision.by', '-')}):${get(x, 'decision.why', '')}`)).join('\n') : '(無)', '')
+    L.push(`## 待審(${pend.length} 筆)`, '', pend.length ? pend.map((x) => `- **${x.id}**(${whoOf(x)})${lineOf(x)}${x.note ? `〔${ol(x.note)}〕` : ''}`).join('\n') : '(無)', '')
+    L.push(`## 已審定(${done.length} 筆;新者在前)`, '', done.length ? done.map((x) => `- **${x.id}** 〔${STATUS_LABEL[x.status] || ol(x.status)}${get(x, 'decision.ref') ? ` ⇒ \`${x.decision.ref}\`` : ''}〕(${whoOf(x)};${kindOf(x)})${x.arm ? `${ol(x.arm)} ` : ''}${ol(x.title || '')}:${ol(String(x.mechanism).slice(0, 160))} —— 審定(${ol(get(x, 'decision.by', '-'))}):${ol(get(x, 'decision.why', ''))}`).join('\n') : '(無)', '')
     return L.join('\n')
 }
 

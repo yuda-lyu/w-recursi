@@ -194,11 +194,9 @@ else if (MODE === 'rescore') { console.log(`重算 ${rsi.rescoreAll()} 節點`) 
 else if (MODE === 'evidence') {
     //證據鍵由領域宣告(2026-10-01:原只收寫死之 mech / usability / btcOK —— 領域之鍵寫進引擎):--set k=v 為通用形, 三旗標保留為別名
     let set = omitBy({ mech: V.mech, usability: V.usability, btcOK: V.btcOK }, isUndefined)
-    //訊息中之「--set 之第 N 組」= 使用者所給 k=v 之序(由 1 起);--set 重複給時解析器只取最後一次 ⇒ 先前各次之組數計入
-    let given = process.argv.slice(2).flatMap((a, i, as) => (a === '--set' ? [as[i + 1]] : a.startsWith('--set=') ? [a.slice('--set='.length)] : []))
-    let n0 = given.slice(0, -1).flatMap((s) => s.split(',')).length
+    //訊息中之「--set 之第 N 組」= 使用者所給 k=v 之序(由 1 起;--set 只可給一次, 多組以逗號分隔)
     for (let [i, kv] of (V.set || []).entries()) {
-        let ord = `--set 之第 ${n0 + i + 1} 組`
+        let ord = `--set 之第 ${i + 1} 組`
         let m = String(kv).match(/^([A-Za-z_][\w]*)=(.*)$/)
         if (!m) { die(`${ord}須為 k=v`) }
         //set['__proto__'] = v 不產生自有鍵 ⇒ 其後之宣告檢查看不到, 證據亦未寫入而仍以離開碼 0 結束 ⇒ 先拒

@@ -2,7 +2,7 @@ import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
 import _ from 'lodash-es'
-import { createRsi, roundDirs, loadPolicyFile } from '../src/index.mjs'
+import { createRsi, roundDirs, loadPolicyFile, lastChangeAtOf } from '../src/index.mjs'
 import { readJsonl } from '../src/core/jsonl.mjs'
 import { makeDomain } from './tools/toy.mjs'
 import { makeTmp, FD_TEST, FD_PACK } from './tools/tmpdir.mjs'
@@ -72,6 +72,66 @@ describe('loop/auto + sim/dream:每輪做夢快照、策略開發請求、單一
         assert.equal(cur.meta.name, 'v0')
         let d3 = await rsi.dream({ accept: true })
         assert.equal(d3.decision.ok, false, '升版後同分候選不再升')
+    })
+    it('升版紀錄 changelog 之檔尾為缺換行之手寫備註 ⇒ 新列獨立成列, lastChangeAtOf 回本次時刻;候選檔名內之連續空白成一格', async function () {
+        this.timeout(120000)
+        let { changelog, current, candidates, policies } = rsi.paths
+        let keep = [changelog, current].map((fp) => [fp, fs.readFileSync(fp)])
+        let fpCand = path.join(candidates, '甲  乙.mjs')
+        fs.rmSync(path.join(candidates, 'cand.mjs'))
+        fs.copyFileSync(path.join(FD_PACK, 'src', 'search', 'policyV0.mjs'), fpCand)
+        fs.writeFileSync(current, `export { default, meta } from './null.mjs'\n`)
+        let old = '- 2026-01-01T00:00:00.000Z v1 初版\n- 手寫備註(檔尾無換行)'
+        fs.writeFileSync(changelog, old)
+        let t0 = new Date().toISOString()
+        let d = await rsi.dream({ accept: true })
+        assert.strictEqual(d.decision.ok, true, JSON.stringify(d.decision))
+        let ls = fs.readFileSync(changelog, 'utf8').split('\n')
+        assert.deepStrictEqual(ls.slice(0, 2), old.split('\n'), '既有各列不變')
+        assert.strictEqual(ls.length, 4); assert.strictEqual(ls[3], '')
+        let at = lastChangeAtOf(ls.join('\n'))
+        assert.ok(at >= t0, `${at} >= ${t0}`)
+        assert.strictEqual(ls[2], `- ${at} v${d.decision.version} ← 甲 乙.mjs:${d.decision.why}(樹 ${d.nodes} 節點)`)
+        //還原供後續各案
+        fs.rmSync(fpCand); fs.rmSync(path.join(policies, `v${d.decision.version}.mjs`))
+        for (let [fp, buf] of keep) { fs.writeFileSync(fp, buf) }
+    })
+    //套件自寫之紀錄檔寫不進(規則帳本 REC-02):訊息指名是哪個檔、保留 code、不帶完整路徑;以同名之資料夾占住該檔造成
+    let blocked = async (fp, f) => {
+        let buf = fs.readFileSync(fp)
+        fs.rmSync(fp); fs.mkdirSync(fp)
+        try {
+            await f()
+        }
+        finally {
+            fs.rmdirSync(fp)
+            fs.writeFileSync(fp, buf)
+        }
+    }
+    let named = (message) => (e) => {
+        assert.strictEqual(e.message, message)
+        assert.deepStrictEqual([Object.keys(e), e.code, 'cause' in e], [['code'], 'EISDIR', false])
+        return true
+    }
+    it('做夢分數 scores.jsonl 寫不進 ⇒ 訊息指名 policies/scores.jsonl 並保留 code', async function () {
+        this.timeout(120000)
+        await blocked(rsi.paths.scores, () => assert.rejects(rsi.dream({ currentOnly: true }), named('policies/scores.jsonl 寫不進(EISDIR)')))
+    })
+    it('升版紀錄 changelog.md 寫不進 ⇒ 訊息指名該檔並註明新版策略與 current.mjs 已生效、此筆紀錄未寫成;新版檔與 current.mjs 確已寫入, 鎖已釋放', async function () {
+        this.timeout(120000)
+        let { changelog, current, candidates, policies } = rsi.paths
+        let cur0 = fs.readFileSync(current)
+        let fpCand = path.join(candidates, 'cand2.mjs')
+        let fpV = path.join(policies, 'v2.mjs')
+        fs.copyFileSync(path.join(FD_PACK, 'src', 'search', 'policyV0.mjs'), fpCand)
+        fs.writeFileSync(current, `export { default, meta } from './null.mjs'\n`)
+        assert(!fs.existsSync(fpV), '前提:現有版本檔至 v1')
+        await blocked(changelog, () => assert.rejects(rsi.dream({ accept: true }), named('policies/changelog.md 寫不進(EISDIR);新版策略 v2.mjs 與 current.mjs 已生效, 此筆升版紀錄未寫成')))
+        assert.deepStrictEqual(fs.readFileSync(fpV), fs.readFileSync(fpCand))
+        assert.match(fs.readFileSync(current, 'utf8'), /from '\.\/v2\.mjs'/)
+        assert.deepStrictEqual(fs.readdirSync(policies).filter((f) => f.startsWith('.lock_')), [])
+        //還原供後續各案
+        fs.rmSync(fpCand); fs.rmSync(fpV); fs.writeFileSync(current, cur0)
     })
     it('領域鉤子失敗(拋錯 / 回傳 failed)⇒ hook.failed 與 errors;報告仍寫(2026-09-26 審查)', async function () {
         this.timeout(120000)

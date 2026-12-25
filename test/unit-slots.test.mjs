@@ -183,7 +183,7 @@ describe('core/slots:全域 worker 槽位(跨 session 計數信號量)', functio
         assert.equal(h.length, 10)
         assert.equal(fs.readFileSync(path.join(dir, '.max'), 'utf8'), '10')
         assert.equal(maxOfDir(dir), 10)
-        let cli = path.join(FD_PACK, 'src', 'core', 'slots.mjs')
+        let cli = path.join(FD_PACK, 'src', 'core', 'slotsCli.mjs')
         let r = await run([cli, '--status', dir])
         assert.equal(r.code, 0, r.err)
         assert(/占用 10 \/ 10/.test(r.out) && /\bs9 pid/.test(r.out), r.out)
@@ -199,6 +199,37 @@ describe('core/slots:全域 worker 槽位(跨 session 計數信號量)', functio
         //明示 --max 優先
         let r3 = await run([cli, '--status', dir, '--max', '4'])
         assert(/\/ 4/.test(r3.out), r3.out)
+    })
+    it('SL06 命令列之逐字輸出:存活、已死、持有逾 6 小時、無 owner 之槽與輔助夾各一列;--reclaim 只去已死者;參數不合 ⇒ 離開碼 2 而無標準輸出(對照)', async function () {
+        this.timeout(120000)
+        let dir = path.join(t.dir, 'sl06'), cli = path.join(FD_PACK, 'src', 'core', 'slotsCli.mjs'), me = process.pid
+        let put = (name, owner) => { fs.mkdirSync(path.join(dir, name), { recursive: true }); if (owner) { fs.writeFileSync(path.join(dir, name, 'owner'), owner) } }
+        let at = new Date().toISOString(), old = new Date(Date.now() - 7 * 3600000).toISOString()
+        put('s0', `${me} ${at} k0`); put('s1', `${me} ${old} k1`); put('s2', `999999 ${at} k2`); put('s3', `999999 ${old} k3`); put('s4')
+        let later = new Date(Date.now() + 3600000)
+        fs.utimesSync(path.join(dir, 's4'), later, later) //無 owner 者逾寬限即判死 ⇒ 時刻設於未來, 不隨本案之快慢而變
+        let auxLive = `s0.tmp-${me}.a`, auxDead = ['s2.rel-999999.b', `s3.dead-999999.${'c'.repeat(40)}`]
+        for (let n of [auxLive, ...auxDead]) { put(n) }
+        let live = [`  s0 pid ${me} 存活 ${at}`, `  s1 pid ${me} 存活(持有逾 6 小時) ${old}`], bare = '  s4 pid null 已死 '
+        let auxHead = (n, d) => `  輔助夾 ${n}(建槽暫存 / 釋放 / 回收之中途;名內 pid 已死者 ${d}, 取槽或 --reclaim 時刪):`
+        //輔助夾之次序依檔案系統 ⇒ 末列拆成固定之前段與排序後之各名
+        let linesOf = (out) => { let ls = out.split('\n'); let i = ls.findIndex((l) => l.startsWith('  輔助夾')); let [head, names] = ls[i].split('):'); return [...ls.slice(0, i), `${head}):`, names.split(' ').sort(), ...ls.slice(i + 1)] }
+        let r = await run([cli, '--status', dir])
+        assert.deepStrictEqual([r.code, r.err, ...linesOf(r.out)], [0, '', `槽位 ${dir}:占用 3 / 8(另有死槽 2, 取槽時自動回收;或加 --reclaim)`, ...live,
+            `  s2 pid 999999 已死 ${at}`, `  s3 pid 999999 已死(持有逾 6 小時) ${old}`, bare, auxHead(3, 2), [auxLive, `${auxDead[0]}(已死)`, `${auxDead[1].slice(0, 40)}(已死)`].sort(), ''])
+        let r2 = await run([cli, '--reclaim', dir, '--max', '1024'])
+        assert.deepStrictEqual([r2.code, r2.err, ...linesOf(r2.out)], [0, '', '回收死槽 2 個', `槽位 ${dir}:占用 3 / 1024`, ...live, bare, auxHead(1, 0), [auxLive], ''])
+        assert.deepStrictEqual(fs.readdirSync(dir).sort(), ['s0', auxLive, 's1', 's4'].sort())
+        let none = path.join(t.dir, 'sl06-none')
+        assert.deepStrictEqual(await run([cli, '--status', none, '--max', '1']), { code: 0, out: `槽位 ${none}:占用 0 / 1\n`, err: '' })
+        const USAGE = '用法:node w-recursi/src/core/slotsCli.mjs --status <dir> [--max N] | --reclaim <dir> [--max N](未帶 --max ⇒ 取槽時所記之上限 / 現存最大槽號 + 1 / 8 之大者)'
+        let tail = '(未執行任何動作;完整用法:node w-recursi/src/core/slotsCli.mjs --help)\n'
+        let either = `須 --status <dir> 或 --reclaim <dir> 之一(未執行任何動作)\n${USAGE}\n`
+        for (let [args, err] of [[[], either], [['--status', dir, '--reclaim', dir], either], [['--status', dir, '--max', '0'], `--max 須 ≥ 1${tail}`], [['--status', dir, '--max', '1025'], `--max 須 ≤ 1024${tail}`]]) {
+            assert.deepStrictEqual(await run([cli, ...args]), { code: 2, out: '', err }, args.join(' '))
+        }
+        let h = await run([cli, '--help'])
+        assert.deepStrictEqual([h.code, h.err, h.out.split('\n').includes(USAGE)], [0, '', true], h.out)
     })
     it('跨程序:3 子程序各要 3 槽、max 4 → 任一時刻總持有 ≤ 4, 且每個都拿到 ≥ 1', async function () {
         this.timeout(60000)

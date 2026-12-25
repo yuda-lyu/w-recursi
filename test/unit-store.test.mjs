@@ -247,6 +247,34 @@ describe('tree/store:節點 / 認領 / 回收 / 前緣 / lore', function () {
         assert.strictEqual(s.getNode('b1').id, 'b1')
         assert.strictEqual(s.getNode('none'), null)
     })
+    it('ST08 appendLore 寫不進 ⇒ 訊息指名 tree/lore.jsonl 並保留 code, 不帶完整路徑;既有列不變, 鎖已釋放', () => {
+        let p = makePaths(path.join(t.dir, 'loreBusy')); p.ensure()
+        let s = makeStore({ paths: p, domain })
+        let r1 = s.appendLore({ feature: '甲' })
+        //以附寫方式開該檔時得 EBUSY(他程式占用)
+        let orig = fs.openSync
+        let n = 0
+        fs.openSync = function (f, flag, ...rest) {
+            if (f === p.lore && flag === 'a+') {
+                n++
+                throw Object.assign(new Error(`EBUSY: injected, open '${f}'`), { code: 'EBUSY', path: f })
+            }
+            return orig.call(this, f, flag, ...rest)
+        }
+        try {
+            assert.throws(() => s.appendLore({ feature: '乙' }), (e) => {
+                assert.strictEqual(e.message, 'tree/lore.jsonl 寫不進(EBUSY)')
+                assert.deepStrictEqual([Object.keys(e), e.code, 'cause' in e], [['code'], 'EBUSY', false])
+                return true
+            })
+        }
+        finally {
+            fs.openSync = orig
+        }
+        assert.strictEqual(n, 1)
+        assert.deepStrictEqual(s.listLore(), [r1])
+        assert.ok(!fs.existsSync(path.join(p.tree, '.lock_lore')))
+    })
     it('併行 putNode(6 程序 × 5 節點)無遺失無重複', async function () {
         this.timeout(90000)
         let root = path.join(t.dir, 'par')

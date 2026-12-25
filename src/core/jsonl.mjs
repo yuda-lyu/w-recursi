@@ -1,6 +1,8 @@
 import fs from 'fs'
 import path from 'path'
+import chkFsResult from 'wsemi/src/chkFsResult.mjs'
 import delay from 'wsemi/src/delay.mjs'
+import fsAppendLine from 'wsemi/src/fsAppendLine.mjs'
 import getTrace from 'wsemi/src/getTrace.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
@@ -206,13 +208,13 @@ let lacksEol = (fp) => {
     finally { fs.closeSync(fd) }
 }
 /**
- * 追加一列文字:檔尾缺換行(前次追加中斷之半列等)時先補一個換行,免新列與之黏成一列而兩者皆失;單次 appendFileSync 寫出「(換行)+ 文字 + 換行」。
+ * 追加一列文字:檔尾缺換行(前次追加中斷之半列等)時先補一個換行,免新列與之黏成一列而兩者皆失;上層資料夾不存在則建立(經 wsemi fsAppendLine)。
  * 只補換行、不截去半列(未持鎖者所見之尾段可能是他程序正在寫之列);不含寫域守門(需守門者用 appendJsonl)
  *
  * @param {String} fp 輸入檔路徑(不存在則建立)
- * @param {String} text 輸入該列之文字(不含換行)
+ * @param {String} text 輸入該列之文字,須為非空字串且不含 CR 與 LF
  * @returns {undefined} 無回傳
- * @throws {Error} 檔存在而讀不到檔尾、或寫入失敗時拋出(原錯)
+ * @throws {Error} fp 或 text 無效(不寫入)、或開檔、讀檔尾、寫入失敗時拋出;訊息為固定文字,不含路徑與內容,系統錯誤者只另帶錯誤碼 code
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -226,7 +228,51 @@ let lacksEol = (fp) => {
  * // => ["{\"a\":1}","{\"a\":","{\"a\":2}",""]
  * fs.rmSync(dir, { recursive: true, force: true })
  */
-export let appendLine = (fp, text) => { fs.appendFileSync(fp, `${lacksEol(fp) ? '\n' : ''}${text}\n`) }
+export let appendLine = (fp, text) => {
+    let r = fsAppendLine(fp, text)
+    //error 為字串者是輸入無效之固定詞彙(不含輸入值);為 Error 者帶路徑 ⇒ 不列其訊息, chkFsResult 只轉其 code
+    chkFsResult(r, `appendLine: ${typeof r.error === 'string' ? r.error : 'can not append line'}`)
+}
+/**
+ * 檔案或資料夾於錯誤訊息內之稱呼:上層資料夾名/檔名(狀態根之下者如 policies/changelog.md、r004/plan.json;不列完整路徑)
+ *
+ * @param {String} fp 輸入檔案或資料夾路徑
+ * @returns {String} 回傳上層資料夾名/檔名
+ * @example
+ * console.log(whereOf(path.join('root', 'policies', 'changelog.md')))
+ * // => policies/changelog.md
+ */
+export let whereOf = (fp) => `${path.basename(path.dirname(fp))}/${path.basename(fp)}`
+/**
+ * 套件自寫之紀錄檔追加一列:同 appendLine,惟寫不進時之訊息指名是哪個檔(whereOf)。
+ * appendLine 之訊息不帶路徑,由呼叫端自行補上;套件內部之追加,呼叫引擎或 CLI 之人不知當時寫的是哪個檔而補不了 ⇒ src 內一律用本函式與 appendJsonlNamed
+ *
+ * @param {String} fp 輸入檔路徑(不存在則建立)
+ * @param {String} text 輸入該列之文字,須為非空字串且不含 CR 與 LF
+ * @param {String} [note=''] 輸入接於失敗訊息之後之說明(如先前之步驟已生效)
+ * @returns {undefined} 無回傳
+ * @throws {Error} 追加失敗時拋出「<上層資料夾名>/<檔名> 寫不進(<錯誤碼;無錯誤碼者為 appendLine 之訊息>)<note>」,系統錯誤者只另帶錯誤碼 code
+ * @example
+ * import fs from 'fs'
+ * import os from 'os'
+ * import path from 'path'
+ *
+ * let dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w-recursi-'))
+ * fs.mkdirSync(path.join(dir, 'policies', 'changelog.md'), { recursive: true })
+ * try { appendLineNamed(path.join(dir, 'policies', 'changelog.md'), '- v1', ';v1.mjs 已生效') }
+ * catch (e) { console.log(e.message, e.code) }
+ * // => policies/changelog.md 寫不進(EISDIR);v1.mjs 已生效 EISDIR
+ * fs.rmSync(dir, { recursive: true, force: true })
+ */
+export let appendLineNamed = (fp, text, note = '') => {
+    try {
+        appendLine(fp, text)
+    }
+    catch (e) {
+        //appendLine 之訊息為固定文字, 不含路徑與內容 ⇒ 可照列
+        throw Object.assign(new Error(`${whereOf(fp)} 寫不進(${e.code || e.message})${note}`), e.code ? { code: e.code } : {})
+    }
+}
 /**
  * 移除 jsonl 檔尾之殘列(前次追加中斷所留之半列);**只供持有該檔之鎖者呼叫**(未持鎖時,尾段可能是他程序正在寫之列)。
  * 最後一個換行之後之尾段為空或可解析 ⇒ 不動;不可解析(含只有空白者)⇒ 經寫域守門後截至最後一個換行之後(以位元組位置為準),並於 stderr 印一行(不含內容)。
@@ -266,12 +312,18 @@ export let dropTornTail = (fp) => {
     warnLine(`${fp}:檔尾殘列(前次追加中斷)已移除`)
     return true
 }
+//appendJsonl 與 appendJsonlNamed 共用:先守門再追加;守門與序列化之錯誤原樣拋出
+let appendRow = (append, fp, row) => {
+    assertWriteRoot(fp, { what: 'appendJsonl' })
+    append(fp, JSON.stringify(row))
+}
 /**
- * 追加一列到 jsonl(受寫域守門約束;經 appendLine:檔尾缺換行時先補換行,單次 appendFileSync,不經暫存檔)
+ * 追加一列到 jsonl(受寫域守門約束;經 appendLine:檔尾缺換行時先補換行,上層資料夾不存在則建立,不經暫存檔)
  *
  * @param {String} fp 輸入檔路徑
- * @param {Object} row 輸入列物件
+ * @param {Object} row 輸入列物件,須可序列化為 JSON
  * @returns {undefined} 無回傳
+ * @throws {Error} 目標不在允許之寫入根下(code ERSI_WRITE_ROOT)、row 無法序列化(如 undefined)、或寫入失敗(同 appendLine)時拋出
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -285,7 +337,27 @@ export let dropTornTail = (fp) => {
  * // => [{"a":1},{"a":2}]
  * fs.rmSync(dir, { recursive: true, force: true })
  */
-export let appendJsonl = (fp, row) => { assertWriteRoot(fp, { what: 'appendJsonl' }); appendLine(fp, JSON.stringify(row)) }
+export let appendJsonl = (fp, row) => appendRow(appendLine, fp, row)
+/**
+ * 套件自寫之 jsonl 紀錄檔追加一列:同 appendJsonl(含寫域守門),惟寫不進時之訊息指名是哪個檔(同 appendLineNamed)
+ *
+ * @param {String} fp 輸入檔路徑
+ * @param {Object} row 輸入列物件,須可序列化為 JSON
+ * @returns {undefined} 無回傳
+ * @throws {Error} 目標不在允許之寫入根下(code ERSI_WRITE_ROOT)、row 無法序列化、或寫入失敗(同 appendLineNamed)時拋出
+ * @example
+ * import fs from 'fs'
+ * import os from 'os'
+ * import path from 'path'
+ *
+ * let dir = fs.mkdtempSync(path.join(os.tmpdir(), 'w-recursi-'))
+ * fs.mkdirSync(path.join(dir, 'tree', 'lore.jsonl'), { recursive: true })
+ * try { appendJsonlNamed(path.join(dir, 'tree', 'lore.jsonl'), { a: 1 }) }
+ * catch (e) { console.log(e.message, e.code) }
+ * // => tree/lore.jsonl 寫不進(EISDIR) EISDIR
+ * fs.rmSync(dir, { recursive: true, force: true })
+ */
+export let appendJsonlNamed = (fp, row) => appendRow(appendLineNamed, fp, row)
 /**
  * 讀 JSON 檔(檔首之 BOM 略過);檔不存在回預設值
  *

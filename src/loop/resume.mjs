@@ -14,7 +14,7 @@ import iseint from 'wsemi/src/iseint.mjs'
 import genID from 'wsemi/src/genID.mjs'
 import execProcessList from 'wsemi/src/execProcessList.mjs'
 import { specHash, nodeIdOf, nowIso } from '../core/canonical.mjs'
-import { writeJson } from '../core/jsonl.mjs'
+import { parseJsonText, whereOf, writeJson } from '../core/jsonl.mjs'
 import { listRoundDirs, roundNumOf, roundNameOf } from '../core/paths.mjs'
 import { pidAlive } from '../core/proc.mjs'
 import { OCCUPIED, STATUS } from '../tree/store.mjs'
@@ -39,13 +39,12 @@ let errOf = (msg, code, extra = {}) => Object.assign(new Error(msg), { code, ...
 let nArmsOf = (plan) => ({ expand: size(plan && plan.expand), novelty: size(plan && plan.novelty), global: size(plan && plan.global) })
 
 //讀檔與列舉之失敗政策(檔案管線:讀不到不等於空):只有 ENOENT 視為「無」;其餘(權限、解析失敗等)一律拋 code RSI_ROUND_UNREADABLE(訊息只帶輪夾與檔名, 不帶內容)
-let whereOf = (fp) => `${path.basename(path.dirname(fp))}/${path.basename(fp)}`
 let readStrict = (fp) => {
     let text = null
     try { text = fs.readFileSync(fp, 'utf8') }
     catch (e) { if (e && e.code === 'ENOENT') { return null } throw errOf(`輪內續跑:讀不到 ${whereOf(fp)}(${(e && e.code) || 'error'})`, 'RSI_ROUND_UNREADABLE', { cause: e }) }
-    try { return JSON.parse(text) }
-    catch (e) { throw errOf(`輪內續跑:${whereOf(fp)} 非 JSON(檔已損毀;不當作不存在)`, 'RSI_ROUND_UNREADABLE', { cause: e }) }
+    try { return parseJsonText(text, fp) }
+    catch (e) { throw errOf(`輪內續跑:${whereOf(fp)} 非 JSON(檔已損毀;不當作不存在)`, 'RSI_ROUND_UNREADABLE') }
 }
 let listStrict = (fd) => {
     try { return fs.readdirSync(fd) }

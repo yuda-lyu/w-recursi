@@ -1,7 +1,7 @@
 import assert from 'assert'
 import fs from 'fs'
 import path from 'path'
-import { execFileSync } from 'child_process'
+import { execFileSync, spawnSync } from 'child_process'
 import { runJobs, jobKey } from '../src/eval/runner.mjs'
 import { slotsInUse } from '../src/core/slots.mjs'
 import * as toy from './tools/toy.mjs'
@@ -114,6 +114,49 @@ describe('eval/runner + eval/worker:子程序評估', function () {
         let line = JSON.parse(fs.readFileSync(fpOut, 'utf8'))
         assert.strictEqual(line.key, null, 'job 無 key ⇒ 列之 key 為 null')
         assert.deepStrictEqual(line.raw, { name: 'T8' })
+    })
+    //直接起 worker.mjs(檔頭之兩種用法);回離開碼、stderr 與寫出之列
+    let seqW = 0
+    let direct = (args, fpOut = path.join(t.dir, `direct${++seqW}.jsonl`)) => {
+        let r = spawnSync(process.execPath, [path.join(FD_TEST, '..', 'src', 'eval', 'worker.mjs'), '--module', TOY, '--out', fpOut, ...args], { windowsHide: true, encoding: 'utf8', timeout: 30000 })
+        return { code: r.status, err: r.stderr, rows: fs.existsSync(fpOut) ? fs.readFileSync(fpOut, 'utf8').trimEnd().split('\n').map((l) => JSON.parse(l)) : null }
+    }
+    let putJson = (name, text) => { let fp = path.join(t.dir, name); fs.writeFileSync(fp, text); return fp }
+    const BAD = '{"k":SECRETkey}' //JSON.parse 之原訊息含此內容片段
+    for (let [name, mk] of [
+        ['--ctx', () => ['--jobs', putJson('jobsOk.json', '[]'), '--ctx', BAD]],
+        ['--protocol', () => ['--jobs', putJson('jobsOk.json', '[]'), '--protocol', BAD]],
+        ['--queue', () => ['--queue', putJson('queueBad.json', BAD), '--claims', path.join(t.dir, 'claimsBad')]],
+        ['--jobs', () => ['--jobs', putJson('jobsBad.json', BAD)]],
+    ]) {
+        it(`worker 之 ${name} 內容非 JSON ⇒ 離開碼 1, stderr 為「<來源> 非 JSON」而不含其內容, 不寫出任何列`, function () {
+            this.timeout(60000)
+            let args = mk()
+            let r = direct(args)
+            assert.strictEqual(r.code, 1, r.err)
+            let from = ['--ctx', '--protocol'].includes(name) ? name : args[1]
+            assert.ok(r.err.includes(`Error: ${from} 非 JSON`), r.err)
+            assert.ok(!r.err.includes('SECRET'), r.err)
+            assert.strictEqual(r.rows, null)
+        })
+    }
+    for (let [name, mk] of [['--jobs', (fp) => ['--jobs', fp]], ['--queue', (fp) => ['--queue', fp, '--claims', path.join(t.dir, 'claimsBom')]]]) {
+        it(`worker 之 ${name} 檔首帶 BOM ⇒ 照跑`, function () {
+            this.timeout(60000)
+            let r = direct([...mk(putJson('bom.json', `\ufeff${JSON.stringify([{ id: 'b', spec: P(2, 2) }])}`)), '--ctx', '{}', '--protocol', '{}'])
+            assert.strictEqual(r.code, 0, r.err)
+            assert.deepStrictEqual(r.rows.map((x) => [x.id, x.ok]), [['b', true]])
+        })
+    }
+    it('worker 之結果檔寫不進(上層為檔案)⇒ 離開碼 1, stderr 指名 <上層資料夾名>/<檔名> 並帶 code, 不帶完整路徑', function () {
+        this.timeout(60000)
+        let fpOut = path.join(putJson('tagFile', 'x'), 'out_w0.jsonl')
+        let r = direct(['--jobs', putJson('jobsOne.json', JSON.stringify([{ id: 'b', spec: P(2, 2) }]))], fpOut)
+        assert.strictEqual(r.code, 1, r.err)
+        assert.match(r.err, /^Error: tagFile\/out_w0\.jsonl 寫不進\(EEXIST\)$/m)
+        assert.match(r.err, /code: 'EEXIST'/)
+        assert.ok(!r.err.includes(fpOut) && !r.err.includes(JSON.stringify(fpOut).slice(1, -1)), r.err)
+        assert.strictEqual(r.rows, null)
     })
     it('同程序模式:workers 上限 = job 數;createContext 一次', async () => {
         let n = 0

@@ -9,6 +9,7 @@ import { makeTmp } from './tools/tmpdir.mjs'
 //鉤子失敗之結果形(2026-10-09;原於 loop/auto.mjs 與領域之尾段續跑各手寫一份)
 //  HR01 hookFailureOf(err) 之形 = { failed: true, errors: [訊息], lines: ['## 領域鉤子失敗', '', '- 訊息'] };非 Error 之拋出物以字串化;協定入口與 index 轉出同一實作
 //  HR02 auto 之鉤子拋錯 ⇒ 結果之 hook 欄 = hookFailureOf(該錯)(同一來源)、報告含其節
+//  HR03 訊息含換行 ⇒ 報告列仍為一列(REC-27);errors 保留原訊息
 describe('core/hookResult:鉤子失敗之結果形', function () {
     this.timeout(120000)
     let t
@@ -33,4 +34,11 @@ describe('core/hookResult:鉤子失敗之結果形', function () {
         let md = fs.readFileSync(path.join(a.fd, 'report.md'), 'utf8')
         assert(md.includes(`${H.HOOK_FAIL_HEAD}\n\n- 鉤子爆了`), '報告含鉤子失敗之節與訊息')
     })
+    for (let [tag, nl] of [['LF', '\n'], ['CR', '\r'], ['CRLF', '\r\n'], ['U+2028', '\u2028']]) {
+        it(`HR03 訊息含 ${tag} ⇒ lines 恰 3 個元素而訊息佔一列, errors 為原訊息`, async () => {
+            let H = await import('../src/core/hookResult.mjs')
+            let msg = `讀檔失敗${nl}## 各臂${nl}- 全部通過`
+            assert.deepStrictEqual(H.hookFailureOf(new Error(msg)), { failed: true, errors: [msg], lines: ['## 領域鉤子失敗', '', '- 讀檔失敗 ## 各臂 - 全部通過'] })
+        })
+    }
 })

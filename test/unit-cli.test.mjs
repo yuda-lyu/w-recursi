@@ -115,8 +115,8 @@ describe('cli:真實呼叫端用法(node src/cli.mjs --config <cfg.mjs> --mode �
         let undeclared = '有證據鍵未於 cfg.evidenceKeys 宣告(已宣告:mech, usability, btcOK)'
         for (let [args, msg] of [
             [['--set', MARK], '--set 之第 1 組須為 k=v'], [['--set', `mech=true,1${MARK}=true`], '--set 之第 2 組須為 k=v'],
-            //--set 重複給:N 計入先前各次之組數
-            [['--set', 'mech=true', '--set', MARK], '--set 之第 2 組須為 k=v'], [['--set=mech=true,usability=true', `--set=btcOK=1,${MARK}`], '--set 之第 4 組須為 k=v'],
+            //--set 重複給 ⇒ 拒(多組以逗號給於同一次)
+            [['--set', 'mech=true', '--set', MARK], '--set 只可給一次'], [['--set=mech=true,usability=true', `--set=btcOK=1,${MARK}`], '--set 只可給一次'],
             [['--set', 'constructor=1'], undeclared], [['--set', 'toString=1'], undeclared], [['--set', `${MARK}=${MARK}`], undeclared], [['--set', `mech=true,${MARK}=1`], undeclared],
             [['--set', `mech=${MARK},mech=${MARK}`], '--set 之第 2 組之證據鍵重複給定(--set 與別名旗標擇一)'],
             [['--mech', 'true', '--set', `usability=1,mech=${MARK}`], '--set 之第 2 組之證據鍵重複給定(--set 與別名旗標擇一)'],
@@ -226,9 +226,9 @@ describe('core/cli isMainModule:經目錄連結執行亦為進入點;判不出�
         t.cleanup()
     })
     let run = (args, cwd = FD_PACK) => { let r = spawnSync(process.execPath, args, { encoding: 'utf8', cwd, windowsHide: true }); return { code: r.status, out: r.stdout || '', err: r.stderr || '' } }
-    it('以目錄連結之路徑起 slots.mjs --help ⇒ 有輸出、離開碼 0, 與實際路徑者同', () => {
-        let real = run([path.join(FD_PACK, 'src', 'core', 'slots.mjs'), '--help'])
-        let viaLink = run([path.join(link, 'src', 'core', 'slots.mjs'), '--help'])
+    it('以目錄連結之路徑起 slotsCli.mjs --help ⇒ 有輸出、離開碼 0, 與實際路徑者同', () => {
+        let real = run([path.join(FD_PACK, 'src', 'core', 'slotsCli.mjs'), '--help'])
+        let viaLink = run([path.join(link, 'src', 'core', 'slotsCli.mjs'), '--help'])
         assert.strictEqual(real.code, 0, real.err); assert.match(real.out, /--status/)
         assert.deepStrictEqual(viaLink, real)
     })

@@ -2,7 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import { pathToFileURL } from 'url'
 import isfun from 'wsemi/src/isfun.mjs'
-import { appendLine } from '../core/jsonl.mjs'
+import { appendLineNamed, parseJsonText } from '../core/jsonl.mjs'
 
 
 //通用評估 worker(子程序;由 eval/runner.mjs 派發):載入領域評估器模組一次, 逐 job 評估, 每 job 一行寫出(可中斷續跑)
@@ -20,8 +20,9 @@ let fpQueue = argOf('--queue', null)
 let fdClaims = argOf('--claims', null)
 let fpOut = argOf('--out', null)
 if (!modPath || !fpOut || !(fpJobs || (fpQueue && fdClaims))) { throw new Error('用法: node worker.mjs --module <mjs> (--jobs <fp> | --queue <fp> --claims <dir>) --out <fp>') }
-let ctxOpt = JSON.parse(argOf('--ctx', '{}'))
-let protocol = JSON.parse(argOf('--protocol', '{}'))
+//以 parseJsonText 解析:錯誤只列來源, 不含其內容(內容可能為密語而會進日誌);檔首之 BOM 略過
+let ctxOpt = parseJsonText(argOf('--ctx', '{}'), '--ctx')
+let protocol = parseJsonText(argOf('--protocol', '{}'), '--protocol')
 
 let mod = await import(pathToFileURL(path.resolve(modPath)).href)
 if (!isfun(mod.evaluate)) { throw new Error(`評估器模組未匯出 evaluate:${modPath}`) }
@@ -45,11 +46,11 @@ let runOne = async (job) => {
         line = { id: job.id, key: job.key || null, ok: false, error: String(e && e.stack || e), ...(isTransient(e) ? { transient: true } : {}), ms: Date.now() - t }
         console.log(`${job.id} ERROR ${String(e && e.message || e).slice(0, 200)}`)
     }
-    //續跑時 out 檔尾可能為前次中斷之半列:appendLine 先補換行, 免本列與之黏成一列而兩者皆失(不經寫域守門:out 檔屬工作夾)
-    appendLine(fpOut, JSON.stringify(line))
+    //續跑時 out 檔尾可能為前次中斷之半列:appendLineNamed 先補換行, 免本列與之黏成一列而兩者皆失(不經寫域守門:out 檔屬工作夾);寫不進 ⇒ 日誌指名 <tag>/out_w<i>.jsonl
+    appendLineNamed(fpOut, JSON.stringify(line))
 }
 if (fpQueue) {
-    let queue = JSON.parse(fs.readFileSync(fpQueue, 'utf8'))
+    let queue = parseJsonText(fs.readFileSync(fpQueue, 'utf8'), fpQueue)
     fs.mkdirSync(fdClaims, { recursive: true })
     console.log(`worker ready(佇列):${queue.length} jobs`)
     let nMine = 0
@@ -64,7 +65,7 @@ if (fpQueue) {
     console.log(`worker 佇列已空:本 worker 做 ${nMine} 個`)
 }
 else {
-    let jobs = JSON.parse(fs.readFileSync(fpJobs, 'utf8'))
+    let jobs = parseJsonText(fs.readFileSync(fpJobs, 'utf8'), fpJobs)
     console.log(`worker ready: ${jobs.length} jobs(已完成 ${jobs.filter((j) => j.key && done.has(j.key)).length})`)
     for (let job of jobs) {
         if (job.key && done.has(job.key)) { continue }

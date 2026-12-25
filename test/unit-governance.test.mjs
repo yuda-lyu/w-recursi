@@ -42,6 +42,7 @@ import { makeTmp, FD_PACK, FD_TEST } from './tools/tmpdir.mjs'
 //  GV23 applyArmExtensions 之訊息以索引與鍵名定位, 不回顯給入值(REC-15);層以自有鍵判定(REC-26)
 //  GV25 renderProposals:每筆一列, 各欄之換行不截斷該列(REC-27);不含換行者逐字不變
 //  GV24 maxPendingRounds 之數字字串照收並轉為數字(把關之輪數為相加, 非字串串接);無效者照拒
+//  GV26 renderProposals 各值逐一含換行仍為一列, 值內空白之正規化(REC-27)
 describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之把關、收件匣、CLI', function () {
     this.timeout(180000)
     let t
@@ -969,5 +970,29 @@ describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之�
         rsi.governance.propose({ round: 1, from: 'dream', items: [{ kind: 'note', title: '事\n項', mechanism: '甲\n## 乙\n- 丙' }] })
         let md = fs.readFileSync(rsi.paths.govProposalsMd, 'utf8').split('\n')
         assert.deepStrictEqual(md.filter((l) => /^(?:## |- )/.test(l)), ['## 待審(1 筆)', '- **P001**(第 1 輪;dream)〔上呈〕事 項:甲 ## 乙 - 丙', '## 已審定(0 筆;新者在前)'])
+    })
+
+    //GV26 之輸入:待審、已審定各一筆;回傳清單列
+    let rowsOf = (over) => renderProposals({ seq: 2, items: ['pending', 'accepted'].map((status, i) => ({ id: `P00${i + 1}`, round: 1, from: 'dream', kind: 'note', title: '題', mechanism: '機', status, decision: { by: '審', why: '由' }, ...over })) }).split('\n').filter((l) => !/^(?:# |> |## |$)/.test(l))
+    it('GV26 標題含全形空格與連續空白 ⇒ 壓成一格半形空格', () => {
+        assert.deepStrictEqual(rowsOf({ title: '甲　乙  丙' }), ['- **P001**(第 1 輪;dream)〔上呈〕甲 乙 丙:機', '- **P002** 〔通過〕(第 1 輪;dream;上呈)甲 乙 丙:機 —— 審定(審):由'])
+    })
+    for (let [name, over, want] of [
+        ['round', { round: '1\n- x' }, ['- **P001**(第 1 - x 輪;dream)〔上呈〕題:機', '- **P002** 〔通過〕(第 1 - x 輪;dream;上呈)題:機 —— 審定(審):由']],
+        ['kind(查無標籤者之原值)', { kind: 'k\n- x' }, ['- **P001**(第 1 輪;dream)〔k - x〕題:機', '- **P002** 〔通過〕(第 1 輪;dream;k - x)題:機 —— 審定(審):由']],
+        ['arm、layer', { arm: 'a\n- x', layer: 'L\n- y' }, ['- **P001**(第 1 輪;dream)〔上呈〕a - x 題(層:L - y):機', '- **P002** 〔通過〕(第 1 輪;dream;上呈)a - x 題:機 —— 審定(審):由']],
+        ['title、decision.why', { title: '題\r\n## x', decision: { by: '審', why: '由\r- y' } }, ['- **P001**(第 1 輪;dream)〔上呈〕題 ## x:機', '- **P002** 〔通過〕(第 1 輪;dream;上呈)題 ## x:機 —— 審定(審):由 - y']],
+    ]) {
+        it(`GV26 ${name} 含換行 ⇒ 每筆仍為一列(對照)`, () => { assert.deepStrictEqual(rowsOf(over), want) })
+    }
+    it('GV26 出處多項以「、」相隔;已審定兩筆 ⇒ 新者在前、各一列;審定者與理由未給 ⇒ - 與空;機制留至第 160 字(對照)', () => {
+        assert.strictEqual(rowsOf({ sources: ['甲', '乙'] })[0], '- **P001**(第 1 輪;dream)〔上呈〕題:機(出處:甲、乙)')
+        let mk = (id, over) => ({ id, round: 1, from: 'dream', kind: 'note', title: '題', mechanism: '機', status: 'rejected', ...over })
+        let md = renderProposals({ seq: 2, items: [mk('P001', { decision: {} }), mk('P002', { mechanism: `${'機'.repeat(159)}終棄`, decision: { by: '審', why: '由' } })] })
+        assert.deepStrictEqual(md.split('\n').slice(-4), ['', `- **P002** 〔不採〕(第 1 輪;dream;上呈)題:${'機'.repeat(159)}終 —— 審定(審):由`, '- **P001** 〔不採〕(第 1 輪;dream;上呈)題:機 —— 審定(-):', ''])
+    })
+    it('GV26 狀態查無標籤而含換行 ⇒ 該筆仍為一列;機制於第 160 字後截斷, 截斷處之換行不留多餘空白(對照)', () => {
+        let x = { id: 'P009', round: 1, from: 'dream', kind: 'note', title: '題', mechanism: `${'機'.repeat(159)}\n乙`, status: 's\n- x', decision: { by: '審', why: '由' } }
+        assert.deepStrictEqual(renderProposals({ seq: 1, items: [x] }).split('\n').slice(-2), [`- **P009** 〔s - x〕(第 1 輪;dream;上呈)題:${'機'.repeat(159)} —— 審定(審):由`, ''])
     })
 })

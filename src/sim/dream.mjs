@@ -7,8 +7,9 @@ import last from 'lodash-es/last.js'
 import max from 'lodash-es/max.js'
 import maxBy from 'lodash-es/maxBy.js'
 import pick from 'lodash-es/pick.js'
+import strOneline from 'wsemi/src/strOneline.mjs'
 import { withLock } from '../core/lock.mjs'
-import { appendJsonl, readJsonl, writeFileAtomic } from '../core/jsonl.mjs'
+import { appendJsonlNamed, appendLineNamed, readJsonl, writeFileAtomic } from '../core/jsonl.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
 import { nowIso } from '../core/canonical.mjs'
 import { checkPolicySource } from '../tree/view.mjs'
@@ -159,7 +160,7 @@ export let maintenanceOf = (cfg) => {
  *
  * @param {Object} rsi 輸入實例
  * @returns {Function} 回傳 async (opt) => { nodes, rows, decision, saturated, scoresSkipped };opt: { accept, currentOnly(只打當前策略), rounds, arms, novelty, global, minGlobal, lambda, mu, defaultReplays, targetLadder, structural, nodes }
- * @throws {Error} current.mjs 載入失敗(缺檔、靜態檢查不過等)時拋出
+ * @throws {Error} current.mjs 載入失敗(缺檔、靜態檢查不過等)時拋出;policies/scores.jsonl 或 policies/changelog.md 寫不進時拋出「<檔> 寫不進(<錯誤碼>)」並帶 code(後者另註明新版策略與 current.mjs 已生效)
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -218,7 +219,7 @@ export let makeDream = (rsi) => async (opt = {}) => {
     else {
         for (let r of rows) {
             //2026-09-27 起:J 之品質項為視圖之 QD(有行為格時)、目標為視圖階梯 ≥ targetLadder、樹外臂成本可為可見中位 ⇒ 口徑欄 sim 記之(與舊列不可直接比較)
-            appendJsonl(paths.scores, { at: stamp, nNodes: nodes.length, name: r.name, error: r.error || null, inSample: r.score ? r.score.inSample.J : null, heldOut: r.score ? r.score.heldOutMean : null, targetsFound: r.score ? r.score.targetsFound : null, nTargets: r.score ? r.score.nTargets : null, nCuts: r.score ? r.score.nCuts : null, bestS: r.score ? r.score.inSample.bestS : null, qd: r.score ? r.score.inSample.qd : null, nCells: r.score ? r.score.inSample.nCells : null, revealed: r.score ? r.score.inSample.revealed : null, unknown: r.score ? r.score.inSample.unknown : null, globalShort: r.score ? r.score.globalShort : null, structuralShort: r.score && r.score.structural ? r.score.structuralShort : null, sim: { v: 2, targetLadder: simOpt.targetLadder, defaultReplays: simOpt.defaultReplays, minGlobal: simOpt.minGlobal || 0, structural: isFunction(simOpt.structural) } })
+            appendJsonlNamed(paths.scores, { at: stamp, nNodes: nodes.length, name: r.name, error: r.error || null, inSample: r.score ? r.score.inSample.J : null, heldOut: r.score ? r.score.heldOutMean : null, targetsFound: r.score ? r.score.targetsFound : null, nTargets: r.score ? r.score.nTargets : null, nCuts: r.score ? r.score.nCuts : null, bestS: r.score ? r.score.inSample.bestS : null, qd: r.score ? r.score.inSample.qd : null, nCells: r.score ? r.score.inSample.nCells : null, revealed: r.score ? r.score.inSample.revealed : null, unknown: r.score ? r.score.inSample.unknown : null, globalShort: r.score ? r.score.globalShort : null, structuralShort: r.score && r.score.structural ? r.score.structuralShort : null, sim: { v: 2, targetLadder: simOpt.targetLadder, defaultReplays: simOpt.defaultReplays, minGlobal: simOpt.minGlobal || 0, structural: isFunction(simOpt.structural) } })
         }
     }
     //飽和判定(裁示分流:飽和 ⇒ 不升版、轉生成):空間用盡 —— 全部策略(當前 + 候選)於全部時間切分皆提不出樹外之臂(unknown = 0), 或全部候選之留出分數與當前相差 < 1%
@@ -252,7 +253,9 @@ export let makeDream = (rsi) => async (opt = {}) => {
                     fs.copyFileSync(best.fp, fpV)
                     //原子寫(2026-09-26:他 session 同時 import current.mjs 不致讀到半檔)
                     writeFileAtomic(paths.current, `//當前探索策略(只由 dream --accept 依單調接受規則改寫;人可回退)\nexport { default, meta } from './v${n}.mjs'\n`)
-                    fs.appendFileSync(paths.changelog, `- ${stamp} v${n} ← ${best.name}:${d.why}(樹 ${nodes.length} 節點)\n`)
+                    //一列一筆(值內換行壓成一格空白:附寫遇換行即拋, 而版本檔與 current.mjs 此時已寫);檔尾為缺換行之手寫備註者先補換行
+                    //  寫不進 ⇒ 訊息註明升版已生效而此筆紀錄未寫成(否則呼叫者以為未升版)
+                    appendLineNamed(paths.changelog, `- ${stamp} v${n} ← ${strOneline(String(best.name))}:${strOneline(String(d.why))}(樹 ${nodes.length} 節點)`, `;新版策略 v${n}.mjs 與 current.mjs 已生效, 此筆升版紀錄未寫成`)
                     try { fs.rmSync(paths.devRequest, { force: true }) } catch (e) {}
                     return { version: n }
                 }, { dir: paths.policies, name: 'policies' })

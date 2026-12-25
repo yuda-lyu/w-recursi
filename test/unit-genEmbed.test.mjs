@@ -22,6 +22,8 @@ import { makeTmp } from './tools/tmpdir.mjs'
 //  GE04 早退 + 未升級 + 領域改寫該段(玩具之飽和模式)⇒ embed(domainMust)、報告內嵌領域之段;不寫任何輪夾(本輪 / 持有輪)、標記只更新 debt / streak
 //  GE05 領域之文字拋錯 ⇒ 早退照常回傳 embed.error(不拋)、報告一行;寫新請求之分支不受 earlyEmbedOf 影響(同一底稿)
 //  GE06 explore 整合(玩具):他 session 之活標記期間, 未升級之輪報告無內嵌(同改前)、達 3 輪之輪報告有內嵌段;本輪夾無 GENERATION_REQUEST.md
+//  GE07 底稿之請求、接手標記、負向轉折各值含換行 ⇒ 仍為一列(REC-27)
+//  GE08 requestMustOf 之起訖:程式碼區塊、引用、清單內者不算標題;止於下一個一級或二級標題;無此段 ⇒ null
 const FD_FX = path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures')
 const FX = JSON.parse(fs.readFileSync(path.join(FD_FX, 'genEmbedOldSnapshot.json'), 'utf8'))
 const FX0 = JSON.parse(fs.readFileSync(path.join(FD_FX, 'turnGenOldSnapshot.json'), 'utf8'))
@@ -152,5 +154,76 @@ describe('loop/generation + report:早退內嵌現行請求文(2026-10-04)', fun
         assert.ok(s4.includes('本輪必須做的事見下列現行文)') && s4.includes('\n> ## 本輪必須做的事(缺一輪不算完成)\n'), s4)
         assert.equal(fs.existsSync(path.join(e4.fd, 'GENERATION_REQUEST.md')), false)
         assert.ok(fs.readFileSync(path.join(e2.fd, 'GENERATION_REQUEST.md'), 'utf8').includes('連續欠額 1 輪'), '持有輪之請求文不被重寫')
+    })
+
+    //GE07 底稿之各值含換行加 ## ⇒ 仍為一列(REC-27):與以一格空白代換者逐字同
+    let reqOf = (over) => ({ plan: { requests: [{ kind: 'operator', topic: 't', title: '題', priority: 2, needs: 'n', reason: '由', ...over }] } })
+    let repl = (over) => ({ replaced: { round: 'r001', at: 'T0', why: '由', ...over } })
+    let turn = (op, gain = -0.5) => ({ turning: { proposals: [], nEdges: 1, nProductive: 0, avoid: [{ op, parentId: 'p1234567', childId: 'c1234567', gain }] } })
+    let baseOf = (o) => requestBaseOf({ debt: DEBT, ...o })
+    let lineOf = (o, head) => baseOf(o).split('\n').filter((l) => l.startsWith(head))
+    for (let [name, of] of [
+        ...['kind', 'topic', 'title', 'priority', 'needs', 'reason'].map((k) => [`請求之 ${k}`, (v) => reqOf({ [k]: v })]),
+        ...['round', 'at', 'why'].map((k) => [`接手標記之 ${k}`, (v) => repl({ [k]: v })]),
+        ['負向轉折之 op', turn],
+    ]) {
+        it(`GE07 ${name} 含 CRLF、CR、LF 加「## 」⇒ 底稿與以空白代換者逐字同`, () => {
+            let want = baseOf(of('甲 ## 乙'))
+            assert.ok(want.includes('甲 ## 乙'), '該值確列於底稿')
+            assert.deepStrictEqual(['\r\n', '\r', '\n'].map((nl) => baseOf(of(`甲${nl}## 乙`)) === want), [true, true, true])
+        })
+    }
+    it('GE07 題名含全形空格與連續空白 ⇒ 壓成一格半形空格', () => {
+        assert.deepStrictEqual(lineOf(reqOf({ title: '甲　乙  丙' }), '- ['), ['- [operator] t 甲 乙 丙(優先 2;需 n):由'])
+    })
+    it('GE07 優先 0 與數字之 topic 照列;topic 與 title 皆空、各欄皆未給之列逐字不變(對照)', () => {
+        let of = (q) => lineOf({ plan: { requests: [q] } }, '- [')
+        assert.deepStrictEqual([of({ kind: 'k', topic: 7, title: '題', priority: 0 }), of({ kind: 'operator' }), of({})], [['- [k] 7 題(優先 0;需 -):'], ['- [operator]  (優先 -;需 -):'], ['- [undefined]  (優先 -;需 -):']])
+    })
+    it('GE07 接手標記各欄未給、負向轉折之幅度(對照)', () => {
+        assert.deepStrictEqual(lineOf({ replaced: { why: '由' } }, '- 接手'), ['- 接手失效之全域標記:?(?;由)—— 該輪之請求未兌現, 由本輪承接'])
+        assert.deepStrictEqual([-0.5, 0, 0.5].map((g) => lineOf(turn('甲', g), '- 甲')), [['- 甲 於 p12345 → c12345(S -50%)'], ['- 甲 於 p12345 → c12345(S 0%)'], ['- 甲 於 p12345 → c12345(S +50%)']])
+    })
+
+    //GE08 requestMustOf 之起訖(依 CommonMark 之標題判定;起首為二級標題而其文字以「本輪必須做的事」起頭)
+    const M = '## 本輪必須做的事(x)\n\n1. a'
+    const FENCE = '```'
+    for (let [name, text, want] of [
+        ['段內之程式碼區塊含「## 內」⇒ 取到整段', `# 題\n\n${M}\n\n${FENCE}\n## 內\n${FENCE}\n\n2. b\n\n## 其他\n`, `${M}\n\n${FENCE}\n## 內\n${FENCE}\n\n2. b`],
+        ['前文之句中提到該標題 ⇒ 取真正之段', `# 題\n\n見「## 本輪必須做的事」段.\n\n## 甲\n\n乙\n\n${M}\n`, M],
+        ['段後接一級標題 ⇒ 止於其前', `${M}\n\n# 附錄\n\nx\n`, M],
+        ['下一標題縮排 1 格 ⇒ 止於其前', `${M}\n\n ## 乙\n\nx\n`, M],
+        ['下一標題縮排 2 格 ⇒ 止於其前', `${M}\n\n  ## 乙\n\nx\n`, M],
+        ['下一標題縮排 3 格 ⇒ 止於其前', `${M}\n\n   ## 乙\n\nx\n`, M],
+        ['下一標題為 ## 加 Tab ⇒ 止於其前', `${M}\n\n##\t乙\n\nx\n`, M],
+        ['下一標題為單獨之 ## ⇒ 止於其前', `${M}\n\n##\n\nx\n`, M],
+        ['換行全為單獨之 CR ⇒ 止於下一標題之前', `# 題\n\n${M}\n\n## 其他\n\nx\n`.replaceAll('\n', '\r'), M.replaceAll('\n', '\r')],
+        ['三級標題 ⇒ null', `# 題\n\n#${M}\n`, null],
+        ['引用內之標題 ⇒ null', '# 題\n\n> ## 本輪必須做的事\n>\n> 1. a\n', null],
+        ['清單項內之標題 ⇒ null', '# 題\n\n- ## 本輪必須做的事\n\n  1. a\n', null],
+        ['縮排 4 格 ⇒ null', '# 題\n\n    ## 本輪必須做的事\n\n1. a\n', null],
+        ['標題在程式碼區塊內 ⇒ null', `# 題\n\n${FENCE}\n${M}\n${FENCE}\n`, null],
+        ['前文沒關閉之圍欄與標題後之圍欄配成一對 ⇒ null', `# 題\n\n${FENCE}\n例\n\n${M}\n\n${FENCE}\nb\n${FENCE}\n`, null],
+        ['## 後為兩格空白 ⇒ 取到', `# 題\n\n${M.replace(' ', '  ')}\n`, M.replace(' ', '  ')],
+        ['## 後為 Tab ⇒ 取到', `# 題\n\n${M.replace(' ', '\t')}\n`, M.replace(' ', '\t')],
+        ['前有同名之一級標題 ⇒ 不取, 取二級標題之段', `# 本輪必須做的事\n\n甲\n\n${M}\n\n## 其他\n`, M],
+        ['段內含三級標題 ⇒ 取到整段', `# 題\n\n${M}\n\n### 細項\n\n2. b\n\n## 其他\n`, `${M}\n\n### 細項\n\n2. b`],
+        //以下為對照(不變)
+        ['CRLF(對照)', `# 題\n\n${M}\n\n## 其他\n`.replaceAll('\n', '\r\n'), M.replaceAll('\n', '\r\n')],
+        ['檔首 BOM(對照)', `\u{FEFF}${M}\n`, M],
+        ['標題縮排 1 格(對照)', `# 題\n\n ${M}\n\n## 其他\n`, M],
+        ['標題縮排 3 格(對照)', `# 題\n\n   ${M}\n\n## 其他\n`, M],
+        ['段在文末而有多餘空行(對照)', `# 題\n\n${M}\n\n\n`, M],
+        ['同名兩段取第一段(對照)', `${M}\n\n## 本輪必須做的事(y)\n\n2. b\n`, M],
+        ['無此段(對照)', '# 題\n\n## 其他\n', null],
+        ['其他二級標題內提到(對照)', '# 題\n\n## 關於本輪必須做的事\n\n1. a\n', null],
+        ['null(對照)', null, null],
+        ['未給(對照)', undefined, null],
+        ['數字(對照)', 5, null],
+    ]) {
+        it(`GE08 requestMustOf:${name}`, () => { assert.strictEqual(requestMustOf(text), want) })
+    }
+    it('GE08 領域之文字只有三級之該標題 ⇒ 早退之現行文為「無此段」之說明', () => {
+        assert.deepStrictEqual(GEN.earlyEmbedOf({ generationText: () => `# 題\n\n#${M}\n` }, { debt: DEBT }), { error: '現行請求文無「本輪必須做的事」段' })
     })
 })
