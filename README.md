@@ -533,6 +533,10 @@ export * from 'w-recursi/src/protocol.mjs'
 
 ## Breaking changes
 
+- Releases after 1.0.71: `appendLine`, `appendJsonl` and the record files of the package report more precise error codes (by `wsemi`).
+  - When the parent of the path is a file, `code` is `ENOTDIR`. It used to be `EEXIST`.
+  - An incomplete write has the `code` `E_WRITE_PARTIAL`, and a file whose last byte cannot be read has `E_READ_TAIL`. They used to have no `code`. The message of a record file that cannot be written then shows this code in the parentheses, for example `policies/scores.jsonl 寫不進(E_WRITE_PARTIAL)`.
+  - Adjust any program that compares these codes or treats a missing `code` as an incomplete write.
 - Releases after 1.0.70: `appendLine` writes exactly one line, a command line option may be given only once, the worker-slot tool has its own file, and text placed in the Markdown files is escaped. Node.js 24 or later is required (by `wsemi`).
   - `appendLine` (also `protocol.appendLine`) and `appendJsonl` now write through wsemi `fsAppendLine`. The arguments, the return value and the line break added to a file that does not end with one are unchanged. The differences:
     - A missing parent folder is created. It used to throw `ENOENT`. If a missing folder must be an error, check it before the call.

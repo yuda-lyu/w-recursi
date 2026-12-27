@@ -1,0 +1,58 @@
+# 規則帳本:迴圈、策略與治理
+
+本檔為 `rulebook.md` 之分冊(2026-12-26 起,只搬移),總說明與索引見該檔.內文之「本檔」「上節」「下表」等為拆分前之說法,所引之條號與節依索引找到所在之檔.
+
+以下各條原在 〈規則〉 之下.
+
+### REC-07 領域介面與 cfg 之契約:單一來源、開機檢查、未知鍵不靜默
+
+- **規則**:`DOMAIN_KEYS`(領域)與 `CFG_KEYS`(cfg 頂層)為已知鍵之單一來源;`createRsi` 開機即 `checkDomain` / `checkCfg`:缺必填或型別不符 ⇒ 拋錯;未知鍵 ⇒ 警告(同鍵每程序一次),`cfg.strictDomain = true` 時拋錯;`cfg.arms` 之形不合 ⇒ 拋錯。程式讀取之 `domain.<鍵>`、cfg 頂層鍵須全數登錄。
+- **盤點指令**:`git grep -noE "domain\\.[A-Za-z]+" -- src`(讀取之鍵須皆在 `DOMAIN_KEYS`);`git grep -noE "cfg\\.[A-Za-z]+" -- src`(頂層鍵須皆在 `CFG_KEYS`)。
+- **測試**:`unit-domainContract`(原始碼讀取之鍵全數登錄、README 表齊全)、`unit-cfgContract`。
+
+### REC-08 策略視圖遮蔽;策略碼靜態檢查涵蓋相對匯入閉包
+
+- **規則**:策略(與策略開發代理)只看策略視圖(領域 `mask` / `maskNode` 遮蔽後);策略碼不得開子程序、不得寫樹、不得讀暫存夾,領域可追加禁用式;靜態檢查範圍 = 策略檔 + 其相對匯入閉包(`current.mjs` 之轉匯出目標一併受檢),目標不存在或閉包過大 ⇒ 拒載。
+- **測試**:`unit-view`、`unit-policyLoad`、`unit-auto`(候選靜態檢查)。
+
+### REC-09 做夢與單調接受:升版為單一寫者步驟,不退化
+
+- **規則**:`dream` 在樹上重放策略打分(不跑評估器)並追加寫 `policies/scores.jsonl`(維護中 `cfg.maintenance()` 回理由 ⇒ 只印不寫、`--accept` 不升版);**`--accept` 不在 `auto` 內**;升版須 `policies` 鎖內確認 `current.mjs` 未被他 session 改寫(變則重讀重比,至多 3 次);接受規則 = 留出優於當前達 margin 且全樣本不劣於 floor,另須滿足探索保底與結構保底;飽和(空間用盡或候選與當前相差 < 1%)⇒ 不升版,轉生成;當前策略恆在池中。
+- **測試**:`unit-replay`、`unit-replayAlias`、`unit-replayCarrier`、`unit-auto`、`unit-dreamGate`、`unit-structural`。
+
+### REC-10 前緣結案:評估錯誤可重試,拒絕存根不覆寫已占用節點
+
+- **規則**:`resolveFrontier`:executed ⇒ executed;閘門拒絕 ⇒ rejectedByGate;評估錯誤 ⇒ 維持 proposed 並記 `retries`,達 `frontier.maxRetries`(預設 2)⇒ status `blocked`;閘門拒絕存根以 `putNode(node, { skipIfStatus: OCCUPIED })` 鎖內判,不得覆寫已執行 / 認領中 / 已拒之節點。
+  **暫時性失敗**(2026-11-16,使用端 Gitea #157;評估器拋出之值帶 `transient: true`,**嚴格 `=== true`**;意指非候選本身之問題,如外部資源一時不可用;「何謂暫時性」由領域以標記表明,引擎不認得任何成因字樣):
+  ①`runJobs` 兩種模式(同程序之 `runner.mjs`、子程序之 `worker.mjs`)之失敗列皆另帶 `transient: true`,其餘失敗不帶此鍵(範圍 = 同一次評估內拋出者,含 `evaluate` 與其後之 `meta`〔同一個 try〕;讀取拋出值之 `transient` 即拋錯 ⇒ 視為未帶,失敗列照舊記下,不使整批評估拋出或 worker 崩潰;兩處之 `isTransient` 須同寫法);②`explore` 之 error 節點 `notes.transient: true`(節點仍為 error,不占用);③`frontierOutcomesOf` 之該筆(限 error 狀態)另帶 `transient: true`;④`resolveFrontier` 對此類**只動 proposed 之列**:不計 `retries`、不動 `note`,另記 `transients`(次數)、`transientNote`(`r<輪> #<次數>:<摘要>`,**只留最近一次**,不隨次數增長)、`lastErrorAt`;回傳另帶 `transient`(**維持 proposed 之筆數**,與一般錯誤之 `retried` 同口徑;達 `maxTransient` 而封鎖者計入 `blocked`、不計入 `transient`),**無此類時不帶此鍵**(既有回傳逐字不變);⑤`cfg.frontier.maxTransient` → `resolveFrontier` 之 `opt.maxTransient`:以 wsemi `iseint(v, { use: 'count', min: 1 })` 判為正整數(數字或其數字字串;採**轉換後之值**,規格〈輸入參數之檢測機制〉K4)才設上限,`transients` 達上限 ⇒ `blocked`(計入回傳之 `blocked`);**給了而非預期 ⇒ 視為未給 = 不設上限**(K3),不自寫 `Number.isInteger` 類之判定;⑥`summary.nTransient`(`nError` 之語意不變,仍含此類)與報告「前緣結案」之「暫時性失敗(不計重試)N」皆**有才帶**;⑦未拋 `transient` 之領域,`resolveFrontier` 之回傳、`summary.json`、報告、前緣檔逐字不變。
+- **盤點指令**:`git grep -n "transient" -- src`;站點全集(2026-11-16,皆「已套」,無「刻意不套」):`eval/runner.mjs`(同程序之失敗列)、`eval/worker.mjs`(子程序之失敗列)、`loop/explore.mjs`(error 節點 `notes`、`frontierOutcomesOf`、`finish` 之 `maxTransient` 傳入與 `nTransient`)、`loop/report.mjs`(前緣結案行)、`tree/store.mjs`(`resolveFrontier`);**刻意不套**:`runner.mjs` 之「worker 無結果」合成失敗列(無可讀之拋出值,不得因 worker 消失即推定暫時性)、`createContext` 失敗(評估器模組初始化,不在「評估拋出之值」之內;同程序模式使整次 `runJobs` 拋出,子程序模式 worker 退出 ⇒ 無結果)。新增另一種評估結果之產出路徑(第三種評估模式、重試包裝)時,須同輪補標記之傳遞。
+- **測試**:`unit-frontierOutcome`、`unit-store`、`unit-frontierTransient`(FT01 ~ FT10、FT07b;變異見 `exp/experience.md` §27)。
+
+### REC-11 欠額觸發生成:全域一份標記、持有者判活、早退仍計連續欠額
+
+- **規則**:新區域額度填不滿 ⇒ 寫 `rounds/rNNN/GENERATION_REQUEST.md` 與全域標記 `policies/.gen_request.json`(全域只留一份,`policies` 鎖內);標記記 pid / 行程啟動時刻 / 輪夾;輪夾無 summary / DONE 且(持有者已死 ∨ 心跳停逾 `heartbeatStaleMs` ∨ 心跳行程與標記不符)⇒ 失效,欠額之輪接手;清除只刪「本輪所寫或計畫當下所見」之標記;他 session 已有有效標記(早退)時連續欠額仍以 `debtStreakOf` 計並更新標記之 debt / streak,達 `escalateRounds` ⇒ 報告升級;`debtAfterClaims`(opt-in)以認領後實得計欠額。
+- **測試**:`unit-genRequest`、`unit-genStreak`、`unit-genEmbed`、`unit-debtClaims`、`unit-turning`(欠額 → 請求 → 清除)、`unit-resumeFix` RF18(輪內續跑時之推論:欠額之輪之持有者被殺後,接續前與接續中之暫停時 `markerStale` 皆判失效〔持有者 pid 已死〕,接續完成後標記之 pid 不變而判有效——標記不因續跑改寫,REC-24)。
+
+### REC-12 runner:job 鍵比對、動態佇列、工作夾提交界線
+
+- **規則**:job 鍵 = id + 規格 + 有效協定(續跑與讀回皆以鍵比對,舊列不污染);spawn 模式待辦依 `costOf` 由大到小入單一佇列,worker 以 mkdir 原子認領下一個,運行中每 `expandMs` 試取空槽加開(總數 ≤ 所求);worker 中途崩潰只失去進行中之 job;`keepDir: false` 時由 `commit()`(結果持久化後)才刪工作夾,刪前日誌歸檔,未提交者逾 `reclaimDays` 回收;`retryFailed` 開時續跑重算失敗列。
+- **測試**:`unit-worker`、`unit-runnerQueue`、`unit-runnerCleanup`、`unit-runnerRetry`;worker 起程時隱藏視窗見 REC-20(`unit-runnerSpawnHide`)。
+
+### REC-15 臂目錄:資料注入、組裝期拋錯、無目錄時逐字不變
+
+- **規則**:臂 = 探索之「可選方向」;目錄為資料(JSON 可),由 `createRsi({ arms: { catalog, defaults, use, known } })` 注入;條目鍵 `ARM_KEYS` 之外 ⇒ 拋錯;目錄不合 / `cfg.arms` 之形不合 / `use` 被拒 ⇒ **組裝期拋錯**;`pick` 拒封鎖、不可選、`requireReopenFor` 之狀態未附重啟理由、衝突、依賴缺;選臂被拒 ⇒ `explore` 於取輪號前拋 `RSI_ARMS_REJECTED`(不開輪、不寫檔);無目錄時行為與計畫 / 節點之 `origin` 與無此功能前逐字同。
+- **訊息不回顯給入值**(2026-12-24;通則見 REC-14):目錄、擴充與選臂之錯誤以位置(`arms[<i>]`、`layers[<i>]`、`requires[<n>]`、「第 N 個」)與允許集合指出,不列給入之 id、狀態、層、落成名、算子名;已存在於目錄之臂(id 已驗)可列其 id。選臂被拒之文字集中於 `rejectedTextOf`(`explore` 與組裝期共用)。
+- **測試**:`unit-arms`(玩具目錄 `test/tools/toyArms.mjs`;AR08 ~ AR12)、`unit-governance`(GV23)。
+
+### REC-17 提案與展開之產生端守門(領域鉤子)
+
+- **規則**:`childBlock`(展開前過濾,**以規格為單位**:視圖內任一父之路徑擋下某子規格,經他父亦不出)、`transferBlock` 與 `proposalBlock`(轉折點提案之產生端守門,於 `normSpec` / 占用 / `validateSpec` 之後呼叫;擋下者入 `blocked`、不入去重集)、`excludeArm`(生成端之臂排除,於 `validateSpec` 與 `gates.pre` 之後);鉤子未給 ⇒ 行為逐字不變;鉤子拋錯 ⇒ 視同不擋(`proposalBlock` 同 `transferBlock` 為拋出)。
+- **測試**:`unit-childBlock`、`unit-proposalBlock`、`unit-excludeArm`、`unit-turning`。
+
+### REC-21 治理:提案帳、主控審定、臂目錄以擴充演進、起跑之把關(2026-11-14,使用端 Gitea #138)
+
+- **規則**:代理之分工為三層 —— 節點層(評估器)、做夢層(`hooks.afterRound`)、主控層(`rsi.governance`)。任一層以 `propose` 提案(`PROPOSAL_KINDS`:`new` / `layer` / `revise` / `retire` / `note`;形不合者不入帳、同鍵之待審者不另立),主控以 `decide` 審定(通過或不採皆須附理由;已審定者不得再審)。通過之詞彙變更寫入狀態根之 `governance/extensions.json`;**生效之目錄 = `cfg.arms.catalog`(基底)+ 該擴充**(`applyArmExtensions`,純函式、不改入參;組裝時套用,`rsi.reloadArms()` 於同程序重載)。寫入前先試建目錄(結構檢查),不合 ⇒ 提案帳與擴充檔皆不變。以下為「資料、中斷與他實例不得使狀態根無法使用、靜默遺失或以過期之目錄開輪」:①提案帳 / 擴充檔存在而損壞(提案帳逐列核對 `seq` ≥ 最大編號、`id` 唯一合式、`kind` / `status` 在值域、已審定附 `decision`)⇒ 拋錯(不當成空帳或無擴充;status 與報告則列一行不中斷);②**審定之提交點 = 擴充檔之原子寫**,其後寫提案帳(失敗 ⇒ `RSI_GOVERNANCE_PARTIAL`)、重載、重產 md(後兩者失敗只回錯誤字串);前次中斷而擴充檔已有本提案之項 ⇒ 重審之通過只補記(不重寫、不搬動該項),改判不採 ⇒ `RSI_GOVERNANCE_COMMITTED`;③擴充所加之臂、修訂了 `realize` 之臂之落成名未登錄 ⇒ 組裝不拋錯、該臂不可選並列入 `rsi.arms.warnings`(`lenientIdsOf` → `makeArms` / `validateCatalog` 之 `lenient`),基底之臂(含只改其他欄之修訂)仍嚴格;④修訂之 patch 有不可改(`id` / `n` / `origin`)或未知之欄 ⇒ 拒;⑤試建目錄另核對 `cfg.arms.use`(預設選臂被停用或變不可選 ⇒ 審定被拒;組裝與 `reloadArms` 共用同一核對);⑥`explore` 起跑時與取輪號前各 `rsi.syncArms()` 一次:擴充檔自上次組裝 / 重載後有變 ⇒ 重載並重驗選臂(他實例之審定立即生效;損壞即拋不開輪);⑦把關開啟時,再比對、終檢與取輪號於 `governance` 鎖內(與 `propose` / `decide` 線性化),終檢先於建輪夾;⑧新臂之 `name` 配號於鎖內;⑨擴充項之 `origin` 記完整審定(含 `why`),中斷後之補記以之為原決定,另給不同內容 ⇒ `RSI_GOVERNANCE_COMMITTED`;⑩提案帳之已審定列須有 `decision.at` / `by` / `why`,編號達安全整數上限即拒;擴充之深層結構不合於 `extensions()` 即拋(status / 報告 / 生效目錄一致)。(2026-11-14,使用端 Gitea #144)⑪**審定通過者,下一次組裝不得因該審定而拋錯,含「由生效目錄之可選臂推導算子」之領域**:`lenientIdsOf` = add 之臂 ∪ retire 之臂 ∪ patch 含 `realize` / `selectable` / `status`(含 `null`)之 revise 之臂;lenient 且本就不可選之臂之未登錄落成名不報錯、不警告,可選者警告並不可選;**寬鬆之名**(lenient 之臂於基底、擴充項與套用後之目錄內之落成名;`lenientNamesOf` + validateCatalog 自取)亦同此處置,不論引用之臂是否被觸及(共用落成名之他臂;外審 terra 中途所提、主責實測確認,GV17);試建與組裝為同一檢查(`makeArms(基底 + 擴充, lenientIdsOf)` + `cfg.arms.use`)、以本程序之登錄表——依目錄之其他欄決定登錄之領域不在保證內;⑫修訂之 patch:值為 `null` = 刪除該鍵,必填欄(`title` / `status` / `realize`,有層表時 `layer`)給 `null` ⇒ 拒,刪後之目錄仍須合格;`undefined` 之鍵視同未給;寫入擴充檔之項須為純資料(JSON 往返不變);⑬`new` / `revise` 之 `realize` 字串欄內之 `{id}` 代換為該臂之 id(`name` 配號者為鎖內配出之 id);⑭(外審 Argon)`cfg.arms.use` 之臂若被本次審定觸及(lenient)或其落成名為本次之寬鬆之名 ⇒ 拒(試建之登錄表不能代表下一次組裝;收嚴);`decide` 之新臂與 `applyArmExtensions` 之 add / revise 之 `undefined` 之鍵視同未給;中斷後之補記沿用已生效之 id(不重新配號,其後之審定不影響補記);`nextArmId` 不配出目錄內既有之 id。死鎖回收之競態已於 REC-01 修正(第 456 項)。停用之臂留在目錄(`blocked`、`blockedBy` 以「停用(治理)」起首、不可選);臂之 `origin` 記出處。`cfg.governance.requireReview = true` 時,逾 `maxPendingRounds` 輪未審之提案(類別 ∈ `gateKinds`)使 `explore` 於取輪號前拋 `RSI_GOVERNANCE_PENDING`(不開輪、不寫檔;乾跑與 `opt.ackPending` 不擋)。`cfg.governance` 之未知鍵 / 型別不符 ⇒ **組裝期拋錯**(`undefined` / `null` 取預設)。**未用治理者(無提案帳、無擴充檔、`requireReview` 未設)之目錄(基底之同一物件)、計畫、報告、`status` 與狀態根佈局逐字同改前**(`governance/` 夾於首次寫入時才建)。寫入皆於 `governance` 鎖內。
+- **why**:再廣之目錄也是限制;原引擎之目錄為組裝期注入之靜態資料,下層發現之新機制只能掛在範圍很寬之臂之下(目錄之「已試 / 未試」因此失真),也無處提出「某臂有問題」;而「下層提、主控審、審過才續跑」若只靠呼叫端自律,漏審時迴圈照跑。
+- **盤點指令**:`git grep -n "rsi\.arms\b" -- src`(引擎各處一律經 `rsi.arms` 取用,不留組裝期之舊參照;`index.mjs` 內除組裝期之 `cfg.arms.use` 預驗一處外不得以區域變數 `arms` 取用);`git grep -nE "writeJson\(paths\.gov|writeFileAtomic\(paths\.gov" -- src`(治理之寫入站點皆在 `makeGovernance` 之 `withLock` 內)。
+- **刻意之取捨(主責判斷)**:停用沿用 `blocked`(不另立 `retired` 狀態);`note` 類留在引擎(主控單一收件匣),預設不計入把關;把關預設關閉;生成請求之底稿不加治理之提示(領域可經 `domain.generationText` 加);README §4 標題列不加 `governance`(標題本非全鍵清單,改標題會變錨點)。
+- **測試**:`unit-governance`(GV01 ~ GV20;GV13 ~ GV17 為 #144 之 ⑪ ~ ⑬,GV16 為兩程序事件同步之同時審定,GV17 為共用落成名,GV18 ~ GV20 為 ⑭);匯出名快照 `unit-protocol`(含 `lenientIdsOf`、`lenientNamesOf`);未用者逐字不變另由既有之 `unit-arms`、`unit-explore`、`unit-auto`、`unit-genRequest`、`unit-genEmbed`(含快照)守,改動時另以改前改後對拍(同一玩具領域跑 auto / explore / 乾跑 / status,狀態根全部檔與輸出遮蔽時間後比對)佐證。

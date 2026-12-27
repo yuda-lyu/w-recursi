@@ -423,17 +423,17 @@ describe('core/jsonl:原子寫檔(2026-09-24;某次實測重現之鎖外讀競�
     let boom = (code) => () => () => { throw Object.assign(new Error(`${code}: injected zzFILEzz`), { code, errno: -1, syscall: 'x', path: 'zzFILEzz' }) }
     for (let [name, key, f, code] of [
         ['讀檔尾失敗', 'readSync', boom('EIO'), 'EIO'], ['寫入失敗', 'writeSync', boom('ENOSPC'), 'ENOSPC'],
-        ['讀檔尾得 0 位元組(非系統錯誤)', 'readSync', () => () => 0, undefined],
-        ['只寫入一部分(非系統錯誤)', 'writeSync', (orig) => (fd, buf, off, len, pos) => orig(fd, buf, off, len - 1, pos), undefined],
+        ['讀檔尾得 0 位元組(非系統錯誤)', 'readSync', () => () => 0, 'E_READ_TAIL'],
+        ['只寫入一部分(非系統錯誤)', 'writeSync', (orig) => (fd, buf, off, len, pos) => orig(fd, buf, off, len - 1, pos), 'E_WRITE_PARTIAL'],
     ]) {
-        it(`AT26 appendLine:${name} ⇒ 拋固定訊息, ${code ? `只帶 code ${code}` : '無 code'};既有內容不變`, () => {
+        it(`AT26 appendLine:${name} ⇒ 拋固定訊息, 只帶 code ${code};既有內容不變`, () => {
             let fp = putFp('{"a":1}\n')
             withFs(key, f, () => refused(() => J.appendLine(fp, '{"b":1}'), MSG_FAIL, code))
             assert.strictEqual(fs.readFileSync(fp, 'utf8'), name.startsWith('只寫入') ? '{"a":1}\n{"b":1}' : '{"a":1}\n')
         })
     }
     for (let [name, mk, code] of [
-        ['直接上層為檔案', (fp) => path.join(fp, 'zzFILEzz.jsonl'), 'EEXIST'], ['更上層為檔案', (fp) => path.join(fp, 'b', 'zzFILEzz.jsonl'), 'ENOTDIR'],
+        ['直接上層為檔案', (fp) => path.join(fp, 'zzFILEzz.jsonl'), 'ENOTDIR'], ['更上層為檔案', (fp) => path.join(fp, 'b', 'zzFILEzz.jsonl'), 'ENOTDIR'],
         ['路徑為資料夾', (fp) => path.dirname(fp), 'EISDIR'],
     ]) {
         it(`AT27 appendLine:${name} ⇒ 拋固定訊息, 只帶 code ${code};既有檔不變`, () => {
@@ -464,9 +464,9 @@ describe('core/jsonl:原子寫檔(2026-09-24;某次實測重現之鎖外讀競�
     })
     for (let [name, key, f, code, why] of [
         ['系統錯誤', 'writeSync', boom('ENOSPC'), 'ENOSPC', 'ENOSPC'],
-        ['只寫入一部分(無錯誤碼)', 'writeSync', (orig) => (fd, buf, off, len, pos) => orig(fd, buf, off, len - 1, pos), undefined, MSG_FAIL],
+        ['只寫入一部分(非系統錯誤)', 'writeSync', (orig) => (fd, buf, off, len, pos) => orig(fd, buf, off, len - 1, pos), 'E_WRITE_PARTIAL', 'E_WRITE_PARTIAL'],
     ]) {
-        it(`AT30 appendLineNamed、appendJsonlNamed:${name} ⇒ 訊息指名上層資料夾名與檔名, ${code ? '保留 code' : '無 code'}, 不帶完整路徑與 cause`, () => {
+        it(`AT30 appendLineNamed、appendJsonlNamed:${name} ⇒ 訊息指名上層資料夾名與檔名, 保留 code, 不帶完整路徑與 cause`, () => {
             let fp = newFp('policies', 'x.jsonl')
             fs.mkdirSync(path.dirname(fp), { recursive: true })
             withFs(key, f, () => {

@@ -214,7 +214,7 @@ let lacksEol = (fp) => {
  * @param {String} fp 輸入檔路徑(不存在則建立)
  * @param {String} text 輸入該列之文字,須為非空字串且不含 CR 與 LF
  * @returns {undefined} 無回傳
- * @throws {Error} fp 或 text 無效(不寫入)、或開檔、讀檔尾、寫入失敗時拋出;訊息為固定文字,不含路徑與內容,系統錯誤者只另帶錯誤碼 code
+ * @throws {Error} fp 或 text 無效(不寫入)、或開檔、讀檔尾、寫入失敗時拋出;訊息為固定文字,不含路徑與內容,開檔、讀檔尾、寫入失敗者只另帶錯誤碼 code(系統錯誤碼,或 E_READ_TAIL、E_WRITE_PARTIAL)
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -251,7 +251,7 @@ export let whereOf = (fp) => `${path.basename(path.dirname(fp))}/${path.basename
  * @param {String} text 輸入該列之文字,須為非空字串且不含 CR 與 LF
  * @param {String} [note=''] 輸入接於失敗訊息之後之說明(如先前之步驟已生效)
  * @returns {undefined} 無回傳
- * @throws {Error} 追加失敗時拋出「<上層資料夾名>/<檔名> 寫不進(<錯誤碼;無錯誤碼者為 appendLine 之訊息>)<note>」,系統錯誤者只另帶錯誤碼 code
+ * @throws {Error} 追加失敗時拋出「<上層資料夾名>/<檔名> 寫不進(<錯誤碼;輸入無效而無錯誤碼者為 appendLine 之訊息>)<note>」,有錯誤碼者另帶 code
  * @example
  * import fs from 'fs'
  * import os from 'os'
