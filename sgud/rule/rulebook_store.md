@@ -21,8 +21,9 @@
 ### REC-03 身分雜湊為凍結契約
 
 - **規則**:`specHash = sha(canonicalJson(spec))`(物件鍵遞迴排序、陣列保序);`nodeIdOf(spec, envHash) = sha(canonicalJson(spec) + '|' + envHash)`;同規格同環境 ⇒ 同 id ⇒ 樹中不可能重複。改正規化或公式即使全樹 id 改變。領域端若自算 id,須自備與引擎端之對拍測試。
+- **節點 id**(2026-12-29):寫入樹之 id(`putNode`、`claimNodes`、`updateNode`、`setStatus`)須為**非空字串**(wsemi `isestr`),否則拋 `invalid <名>: must be a non-empty string`;多筆者全部先檢查,任一不合整批不寫。不以 `String(id)` 轉換後收下(`undefined`、數字會得另一個 id,或留下沒有 id 之索引列)。其後另依 REC-25 判是否為單一檔名片段。讀取類(`getNode`、`hasNode`、`fpNode`)不檢。
 - **盤點指令**:`git grep -nE "specHash\(|nodeIdOf\(|canonicalJson\(" -- src`(所有取 id 之站點須經 `core/canonical.mjs`)。
-- **測試**:`unit-canonical`(鍵序無關、陣列有序、16 位十六進位、環境不同 id 不同、與領域既有公式相容之示例)。
+- **測試**:`unit-canonical`(鍵序無關、陣列有序、16 位十六進位、環境不同 id 不同、與領域既有公式相容之示例)、`unit-inputGuard`(I1)、`unit-cfgInvalid`(CI36)。
 
 ### REC-04 輪夾之名與序之單一來源;輪號原子取號
 
@@ -32,7 +33,7 @@
 
 ### REC-05 認領:鎖內原子檢查占用,衝突後重計畫
 
-- **規則**:`claimNodes` 於同一鎖內「檢查是否已被占用 → 寫 planned 存根」;被他 session 先領者跳過,有跳過即以「已占用 ∪ 被跳過」重出計畫再認領(至多 3 次);`cfg.claims.replanFillOnly` 開時只補被先領之額(依各流組成,`replanFillOf`);`ctx.roundPlanned` 讓策略之每輪上限可承接。
+- **規則**:`claimNodes` 於同一鎖內「檢查是否已被占用 → 寫 planned 存根」;被他 session 先領者跳過,有跳過即以「已占用 ∪ 被跳過」重出計畫再認領(至多 3 次);`cfg.claims.replanFillOnly` 開時只補被先領之額(依各流組成,`replanFillOf`);`ctx.roundPlanned` 讓策略之每輪上限可承接。認領之後拋錯者之釋放見 REC-24〈中途拋錯〉。
 - **測試**:`unit-explore`(真競態注入)、`unit-concurrency`(3 程序 × 2 波)、`unit-replanFill`、`unit-roundPlanned`、`unit-store`(認領 / 跳過 / 釋放 / 回收)。
 
 ### REC-06 全域 worker 槽位:總數不超上限,持有者存活即不回收,建槽原子
@@ -44,7 +45,8 @@
 ### REC-13 寫域守門(預寫沙箱之防誤寫)
 
 - **規則**:環境變數 `RSI_WRITE_ROOT`(一或多根,以 `path.delimiter` 分隔)有值 ⇒ jsonl 原語與引擎之輪夾 / 報告 / 請求 / 升版 / init 之寫入於根外拋 `ERSI_WRITE_ROOT`(`..` 穿越、同前綴兄弟夾、junction 指出根外皆擋);未設 ⇒ 不檢;槽位 / 鎖之 owner 與 job 暫存不守。領域端直呼 `fs` 之寫者不經本守門,宜先呼叫 `assertWriteRoot`。根內判定(嚴格版:根本身不算)依 REC-22。實體位置之判定用 wsemi `isPathInside` 之 `real` 模式(2026-12-20;跟進連結、dev / ino 身分比對):**實體位置讀不到(懸空之符號連結或 junction、權限等 ⇒ wsemi 拋錯)⇒ 不可寫**,指回根內之懸空連結亦然;某根讀不到只使該根不符,多根時他根照常判定。寫入會經懸空連結建立於他處,故不得放行(不以「最近之既存上層」代替)。
-- **測試**:`unit-writeRoot`(懸空 junction / 符號連結:WR10、WR11)。
+- **建夾亦守**(2026-12-29):`paths.ensure()` 於建任何夾之前,對**須新建**之夾逐一 `assertWriteRoot`,任一不合即拋而不建任何夾;已存在之夾不判(守門指向他處時,對既有狀態根之唯讀操作〔`status` 等〕仍可執行)。`cfg.tmpDir` 另指於沙箱外者須把其上層夾列入允許之根。
+- **測試**:`unit-writeRoot`(懸空 junction / 符號連結:WR10、WR11)、`unit-inputGuard`(I10 建夾)。
 
 ### REC-24 輪內續跑與加派:寫入點之單一寫者、鎖與半檔(2026-12-12,使用端 Gitea #329 之修正輪)
 
@@ -64,5 +66,9 @@
 - **結果碼與錯誤碼**:`ADD_CODES`(固定詞彙,`src/loop/resume.mjs` 匯出;固定說明 `ADD_CODE_TEXT`〔凍結物件,`ADD_CODES` 即其鍵〕;2026-12-19 起 `index.mjs` 亦具名匯出二者)= `badRequest`、`invalidSpec`、`preGate`、`armsRestricted`、`armsUnavailable`、`childBlock`、`occupied`、`inPlan`、`excludeArm`、`admitError`、`roundClosed`、`roundAbandoned`;拋錯碼 `RSI_RESUME_OFF`、`RSI_BAD_ARG`、`RSI_ROUND_CLOSED`、`RSI_ADD_REJECTED`(帶 `reason` ∈ `ADD_CODES`)、`RSI_ROUND_UNREADABLE`、`RSI_ROUND_MISMATCH`;訊息為固定字樣,不回顯輸入之值(規格 K9)。加派之閘門(預檢與受理共用 `addCheckOf`):`validateSpec` → `gates.pre` → 本輪之臂限制(自 `plan.json.useArms` 重建;所選臂已不在目錄 ⇒ `armsUnavailable`)→ `childBlock`(REC-17,拋錯不擋;父為 root 不問)→ 已在本輪(`plan.json.items` ∪ 已受理之加派;先於占用)→ 樹上未占用;受理另經 `excludeArm`。
 - **盤點指令**:`git grep -nE --untracked "writeJson\(|fs\.writeFileSync\(" -- src/loop/resume.mjs`(站點全集 2026-12-12:`writeJson` 7 處〔`closeAddsOf`、`appendResumed`、`addToRoundOf` 之請求、結案之 summary 與其 `nAddRejected` 更正〔2026-12-19〕、`commitRecord`、`consume`〕+ `fs.writeFileSync` 1 處〔`addToRoundOf` 之 `wx`,刻意不套〕;`plan.json.resumable` 在 `explore.mjs` 之計畫寫入內);`git grep -nE --untracked "Math\.random|from 'os'" -- src/loop/resume.mjs`(應為 0);`git grep -nE "resumeOn|ss\.\w+\(" -- src/loop/explore.mjs`(續跑之呼叫須皆經工作階段,且 `resumeOn` 為 false 時不寫)。新增寫入點時同輪補本表與 `unit-resumeFix` RF19 之計數。
 - **已知缺口(刻意不修,記於此)**:①結案之輪中,本程序或被重用之 pid 所持之 planned 認領,留待日後 `reclaimStale` 見 pid 已死才釋放;②`resumeClaims` 於 pid 存活時於樹鎖內查程序清單(Windows 約 1.5 秒);③結案時任一非末輪之開著之輪之 `plan.json` 損毀 ⇒ 拋(嚴格,不略過)。
+- **中途拋錯**(2026-12-29;`cfg.resume` 未設者亦適用):認領之後任何一處拋錯,皆不得留下「行程仍存活而不再執行」之認領,已完成之結果不得遺失。
+  - 認領之清單由 `explore` 隨認領(含重計畫、加派、接手)累記,入樹即標記;拋錯時由 `makeExplore` 單一處(`releaseClaims`)把未入樹者設為 `stale`,原因記於 `notes.stale`(與 `reclaimStale` 同欄 ⇒ 重新認領或接手時隨之清除),原錯誤照拋。節點檔已寫成本輪結果而索引未寫者補寫索引,不改其狀態。釋放本身失敗 ⇒ 標準錯誤一行。新增認領之途徑時須同樣累記。
+  - 逐項入樹:某項拋錯不中斷其餘各項,全部處理後才拋第一個錯。
+  - 接手途中拋錯 ⇒ 撤除心跳與登記(`takeoverOf`)。舊開著之輪之結案(`S.abandon`)於把關與選臂之終檢之後、取號之前(REC-21)。
 - **末輪狀態之唯讀判定**(2026-12-19):`rsi.lastRound()`(`lastRoundOf`)與 `resumableRoundOf` 共用同一判定序 `lastStateOf` ⇒ 二者一致;`resumableRoundOf` 之語意不變。
-- **測試**:`unit-resume`(RS01 ~ RS11,功能本體)、`unit-resumeFix`(RF38 ~ RF45 與 RF39b:2026-12-19 之續跑報告臂數與各欄取數、已結束輪之未處理加派(讀不到加派夾時警告)、`lastRound`、`ADD_CODE_TEXT`、`heartbeatStaleMs` 之無效值、`genSeen`;RF01 ~ RF19 與 RF02b:F1 ~ F7、Q1 ~ Q3、F9 ~ F11、F13 ~ F15、F17、結果碼全集、存活判定之邊界、spawn 之 tag 與 M085 未啟用逐字、REC-11 之推論、RF19 本條之站點計數;RF20 ~ RF27:外審所指之存活改法之補案——已受理而未跑之加派於續跑時併入、輪末到達之加派記 roundClosed、同毫秒加派之檔名、pid 重用之 60 秒寬限、非末輪心跳存活即不結案、結案前 resumed.json 讀不到即拋、接手時登記後拋錯之撤除、resumed.json 與 summary.resumed 同口徑;RF28 ~ RF37:變異存活之補案——暫停之回傳帶 reclaimed、接手時鎖內重判心跳、本程序 pid 之寬限含界、協定已改而重跑時不奪存活他程序之認領、resumed.json 之 skipped 只取 { id, why }、admitError 之 why 帶錯誤碼、peekResume 之 skipped 之 why、結案之 summary 之欠額與 ladderGe1、plan.json.resumable 之 nTurning / genFp、續跑之 items 帶 policy);修前紅以修正前之複本實跑(見該輪報告)。
+- **測試**:`unit-exploreRecover`(R1 ~ R3 中途拋錯)、`unit-resume`(RS01 ~ RS11,功能本體)、`unit-resumeFix`(RF38 ~ RF45 與 RF39b:2026-12-19 之續跑報告臂數與各欄取數、已結束輪之未處理加派(讀不到加派夾時警告)、`lastRound`、`ADD_CODE_TEXT`、`heartbeatStaleMs` 之無效值、`genSeen`;RF01 ~ RF19 與 RF02b:F1 ~ F7、Q1 ~ Q3、F9 ~ F11、F13 ~ F15、F17、結果碼全集、存活判定之邊界、spawn 之 tag 與 M085 未啟用逐字、REC-11 之推論、RF19 本條之站點計數;RF20 ~ RF27:外審所指之存活改法之補案——已受理而未跑之加派於續跑時併入、輪末到達之加派記 roundClosed、同毫秒加派之檔名、pid 重用之 60 秒寬限、非末輪心跳存活即不結案、結案前 resumed.json 讀不到即拋、接手時登記後拋錯之撤除、resumed.json 與 summary.resumed 同口徑;RF28 ~ RF37:變異存活之補案——暫停之回傳帶 reclaimed、接手時鎖內重判心跳、本程序 pid 之寬限含界、協定已改而重跑時不奪存活他程序之認領、resumed.json 之 skipped 只取 { id, why }、admitError 之 why 帶錯誤碼、peekResume 之 skipped 之 why、結案之 summary 之欠額與 ladderGe1、plan.json.resumable 之 nTurning / genFp、續跑之 items 帶 policy);修前紅以修正前之複本實跑(見該輪報告)。

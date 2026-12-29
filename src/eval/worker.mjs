@@ -11,6 +11,7 @@ import { appendLineNamed, parseJsonText } from '../core/jsonl.mjs'
 //  --retry-failed(2026-10-02):續跑時 out 檔之失敗列(ok:false)不算已完成(runner 之 opt.retryFailed 轉來)
 //  --jobs:固定清單(舊式;逐一做完)
 //  --queue + --claims(2026-09-25 動態派工):多個 worker 共用同一佇列, 逐項以 mkdir(<claims>/<序>)原子認領, 認領到才做 ⇒ 先做完者自動接手剩餘, 不因靜態分桶而閒置
+//    認領後於該夾內留一空檔, 名為本 worker 之 out 檔名(歸屬;runner 據以判本 worker 認領過哪些、哪件認領而無結果)
 //  評估器模組須匯出:createContext(ctxOpt) → ctx(可 async;每 worker 一次)、evaluate(spec, ctx, protocol) → raw(可 async);可選 meta(ctx) → 附於結果之 meta
 let argv = process.argv.slice(2)
 let argOf = (k, d) => { let i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d }
@@ -59,6 +60,8 @@ if (fpQueue) {
         if (job.key && done.has(job.key)) { continue }
         try { fs.mkdirSync(path.join(fdClaims, String(i)), { recursive: false }) }
         catch (e) { if (e.code === 'EEXIST') { continue } throw e }
+        //歸屬寫不進不影響評估(runner 只是判不出歸屬 ⇒ 不補起, 訊息改列全部離開碼)
+        try { fs.writeFileSync(path.join(fdClaims, String(i), path.basename(fpOut)), '') } catch (e) {}
         nMine++
         await runOne(job)
     }

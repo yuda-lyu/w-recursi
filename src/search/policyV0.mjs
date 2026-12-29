@@ -24,7 +24,7 @@ import toPairs from 'lodash-es/toPairs.js'
  *
  * @type {Object}
  */
-export const meta = { name: 'v0', version: '0.2.0', desc: '通用預設策略:譜系停止 / 父節點優先序 / 每父上限 / 算子優先序 / 對照臂整族計入預算 / 新區域額度' }
+export const meta = { name: 'v0', version: '0.2.1', desc: '通用預設策略:譜系停止 / 父節點優先序 / 每父上限 / 算子優先序 / 對照臂整族計入預算 / 新區域額度' }
 const PER_PARENT = 3
 const MAX_CHILDREN = 8
 
@@ -59,7 +59,7 @@ export default function policy(view, budget, ctx) {
     let parents = executed.filter((n) => !n.aliasOf && !exclude(n) && !stopped.has(n.id) && (n.children || []).length < MAX_CHILDREN)
     parents = orderBy(parents, [(n) => n.score.ladder || 0, (n) => n.score.S, 'id'], ['desc', 'desc', 'asc'])
     let coldStart = parents.length === 0
-    let armsMain = coldStart ? 0 : Math.max(0, (budget.arms || 8) - (budget.novelty || 0))
+    let armsMain = coldStart ? 0 : Math.max(0, (budget.arms ?? 8) - (budget.novelty ?? 0)) //0 為有效值(不展開);只有未給才取 8
     let expand = []
     for (let p of parents) {
         if (expand.length >= armsMain) { break }
@@ -76,7 +76,7 @@ export default function policy(view, budget, ctx) {
         }
     }
     let novelty = []
-    let need = coldStart ? (budget.arms || 8) : (budget.novelty || 0)
+    let need = coldStart ? (budget.arms ?? 8) : (budget.novelty ?? 0)
     let frontier = sortBy((view.frontier || []).filter((f) => f.status === 'proposed'), [(f) => f.priority ?? 5, 'proposedAt'])
     for (let f of frontier.filter((f) => (f.kind || 'arm') === 'arm' && f.spec)) {
         if (novelty.length >= need) { break }
@@ -90,7 +90,7 @@ export default function policy(view, budget, ctx) {
         if (novelty.length >= need) { break }
         let h = ctx.specHash(spec)
         if (ctx.executed.has(h) || planned.has(h)) { continue }
-        novelty.push({ spec, specHash: h, reason: `載體 ${name} 未入樹`, origin: { topic: 'carrier', operator: 'root' } })
+        novelty.push({ spec, specHash: h, reason: `載體 ${name} 未入樹`, origin: { topic: 'carrier', operator: 'root', carrier: name } })
         planned.add(h)
     }
     if (coldStart) { notes.push('冷啟動:無可展開之父節點;本輪全部給載體 / 前緣') }

@@ -127,8 +127,11 @@ let isTransient = (e) => { try { return !!e && e.transient === true } catch (err
 //  job: { id, spec, protocol? };opt.protocol 為預設協定;opt.costOf(job) 供大者先派
 //  spawn 之派工(2026-09-25 改為動態佇列;原為起跑時靜態輪流分桶 ⇒ 重 job 落同桶時他 worker 做完即閒置(某次實例閒置 18 分)):
 //    待辦 job 依 costOf 由大到小寫成單一佇列(queue_<run>.json), worker 以 mkdir(claims_<run>/<序>)原子認領下一個 ⇒ 先做完者自動接手剩餘
-//    補槽:起跑時只取得部分槽位(他 session 占用)者, 運行中每 opt.expandMs(預設 5 秒)試取空槽並加開 worker(整次呼叫開過之 worker 總數 ≤ 所求;
+//    補槽:起跑時只取得部分槽位(他 session 占用)者, 運行中每 opt.expandMs(預設 5 秒)試取空槽並加開 worker(同時進行者與補起以外之 worker 總數皆 ≤ 所求;
 //      原為取槽後不擴增 ⇒ 爭用時晚到者可能只拿 1 槽整批序列跑, 某次實例 8 臂單 worker 84 分)
+//    補起(2026-12-29):worker 非正常結束(離開碼非 0、被訊號結束、或認領了而未寫結果即結束)而佇列仍有未認領之 job ⇒ 沿用其槽位補起一個, 條件是它至少認領過一件;
+//      啟動即失敗者(模組載入失敗、cwd 不存在等)不補(免對壞掉之評估器無限重開);每次補起至少已消耗一件 ⇒ 補起次數有界
+//    啟動失敗(2026-12-29):開日誌檔、起子程序之任何失敗(同步拋錯或 error 事件, 如 opt.cwd 不存在)視為該 worker 以失敗結束:關日誌、釋放其槽位、其餘照常;不拋出、不懸置
 //    續跑:同 tag 前次留下之 out_w*.jsonl 中 job 鍵相符之列視為已完成, 不入佇列、直接作為結果
 //      opt.retryFailed(2026-10-02;預設 false = 舊行為):true ⇒ 只把 ok 之列視為已完成, 失敗列(ok:false)之 job 重新入佇列(worker 端同);
 //      讀回:同 job 鍵有 ok 列者以 ok 列為準(與檔序無關;無重試時同鍵不會並存 ok 與失敗列 ⇒ 舊行為不變)
@@ -147,9 +150,9 @@ let isTransient = (e) => { try { return !!e && e.transient === true } catch (err
 //    tag(工作夾名 = 寫入與刪除之目標)從嚴:未給 ⇒ 預設;給了而非「jobs 夾之下層」(非字串、''、'.'、'..'、跳出)⇒ 拋錯
 //  opt.onTrace(觀察回調;wsemi getTrace 之語意:同步呼叫、拋錯忽略、事件凍結):
 //    inProcess:{ type: 'idleStart', pullMs }(佇列空而他 worker 仍評估, 進入閒置等候)、{ type: 'idleWake' }(任一 job 結束而喚醒)、{ type: 'idleTimeout' }(逾 pullMs 而再問)
-//    spawn:{ type: 'spawn', worker }(每起一個 worker 子程序)
+//    spawn:{ type: 'spawn', worker }(每起一個 worker 子程序, 含補起者)
 /**
- * 平行評估:mode "spawn"(每 worker 一個 node 子程序,總數受全域槽位限制;待辦 job 依 costOf 由大到小寫成單一佇列,worker 以 mkdir 原子認領下一個;起跑槽位不足者運行中補槽加開;同 tag 續跑只重算未完成者)或 "inProcess"(同程序 promise pool,測試與輕量評估器用)。keepDir 為 false 時由回傳之 commit() 於結果持久化後才刪工作夾
+ * 平行評估:mode "spawn"(每 worker 一個 node 子程序,總數受全域槽位限制;待辦 job 依 costOf 由大到小寫成單一佇列,worker 以 mkdir 原子認領下一個;起跑槽位不足者運行中補槽加開;worker 中途非正常結束而仍有未認領之 job ⇒ 補起一個,該 job 記失敗;worker 啟動失敗〔如 cwd 不存在〕⇒ 視為以失敗結束,不拋出;同 tag 續跑只重算未完成者)或 "inProcess"(同程序 promise pool,測試與輕量評估器用)。keepDir 為 false 時由回傳之 commit() 於結果持久化後才刪工作夾
  *
  * @param {Array} jobs 輸入 [{ id, spec, protocol? }]
  * @param {Object} [opt={}] 輸入(null / 未給 = 全部預設;給了而非一般物件 ⇒ reject) { mode, workers:Number(4), tag, tmpDir, evaluatorModule(spawn 必填), evaluate/createContext/ctxOpt/ctx/meta(inProcess;未給 createContext 時取 ctx), protocol, costOf, slots:{ dir, max:Number(8), timeoutMs:Number(3600000) }, expandMs:Number(5000), keepDir:Boolean(預設 true), logDir, reclaimDays:Number(7;null / 未給 = 7,給了而非有效數字 ⇒ reject), retryFailed:Boolean(false), cwd, env, onResult(row, job)(inProcess;每個 job 完成即呼叫), shouldStop()(inProcess;取下一個 job 前呼叫, 真值 ⇒ 不再取新 job), pullJobs()(inProcess;取下一個 job 前呼叫, 回 job 陣列 ⇒ 加派;給了則 worker 數取 workers), pullMs:Number(2000;inProcess 且給 pullJobs 時佇列空之再問間隔,須為大於 0 且不超過 2147483647 之有效數字,否則用 2000;任一 job 結束即提前再問), onTrace(e)(觀察回調;事件 idleStart / idleWake / idleTimeout〔inProcess〕與 spawn〔spawn 模式〕) }。workers 為正整數、expandMs 為大於 0 之計時值、slots.timeoutMs 為大於 0 之數,無效值退回預設;slots.max 為正整數(null / 未給 = 8),給了而無效 ⇒ reject
@@ -157,8 +160,8 @@ let isTransient = (e) => { try { return !!e && e.transient === true } catch (err
  * @param {String} [opt.tmpDir] 輸入工作夾之上層(jobs 夾 = <tmpDir>/jobs);null / 未給 = <cwd>/tmp,給了須為非空字串(不含 NUL)
  * @param {String} [opt.logDir] 輸入刪夾前歸檔 worker 日誌之資料夾;null / 未給 = 不歸檔,給了須為非空字串(不含 NUL)
  * @param {Object} [opt.slots] 輸入全域槽位 { dir, max, timeoutMs };null / 未給 = 不限,給了須為一般物件、dir 為非空字串(不含 NUL)且 max(給了時)為正整數或其十進位數字字串;與 mode、有無 job 無關
- * @returns {Promise} 回傳 Promise,resolve { results:Map(id → { ok, raw | error, meta, ms };評估器拋出之值帶 transient: true 者之失敗列另帶 transient: true,兩種模式同), exits, nWorkers, fd(僅 spawn 模式有), commit(), stopped?(inProcess 因 shouldStop 而未取完者才有:{ why, pending:[id] }) }
- * @throws {Error} opt 給了而非一般物件、tmpDir / logDir / slots 給了而不合、inProcess 缺 evaluate、spawn 缺 evaluatorModule、spawn 之 tag 不合、reclaimDays 或 slots.max 給了而無效、槽位逾時時拋出
+ * @returns {Promise} 回傳 Promise,resolve { results:Map(id → { ok, raw | error, meta, ms };評估器拋出之值帶 transient: true 者之失敗列另帶 transient: true,兩種模式同), exits(各 worker 之離開碼;啟動失敗或被訊號結束者為 null), nWorkers(起過之 worker 數,含補起者), fd(僅 spawn 模式有), commit(), stopped?(inProcess 因 shouldStop 而未取完者才有:{ why, pending:[id] }) }
+ * @throws {Error} opt 給了而非一般物件、tmpDir / logDir / slots 給了而不合、inProcess 缺 evaluate、spawn 缺 evaluatorModule、spawn 之 tag 不合、spawn 之 ctxOpt / protocol 無法以 JSON 表示(如循環參照)、reclaimDays 或 slots.max 給了而無效、槽位逾時時拋出
  * @example
  * let run = await runJobs([{ id: 'a', spec: { x: 1 } }, { id: 'b', spec: { x: 2 } }], { mode: 'inProcess', workers: 2, evaluate: async (spec) => ({ v: spec.x * 10 }) })
  * console.log(run.nWorkers, run.results.get('b').ok, run.results.get('b').raw.v)
@@ -237,6 +240,9 @@ export let runJobs = async (jobs, opt = {}) => {
     //tag 為寫入與(keepDir false 時)刪除之目標:須嚴格位於 jobs 夾之下層, 否則於任何寫檔之前拋錯(原:'' ⇒ 工作夾即 jobs 夾本身, commit 刪掉全部 tag 夾;'..' ⇒ 刪掉 tmp 夾)
     if (!isestr(O.tag) || !isPathInside(fdJobs, path.join(fdJobs, O.tag), { path })) { throw new Error('invalid opt.tag: must be a non-empty string naming a folder inside the jobs folder') }
     let fd = path.join(fdJobs, O.tag)
+    //傳給 worker 之引數先序列化:無法以 JSON 表示(循環參照等)⇒ 於此拒, 先於任何寫入與取槽
+    let argCtx = JSON.stringify(O.ctxOpt || {})
+    let argProtocol = JSON.stringify(O.protocol || {})
     let clean = O.keepDir === false
     let tagLock = tagLockOf(fdJobs, O.tag)
     let marker = clean ? `.active_${process.pid}_${Math.random().toString(36).slice(2, 10)}` : null
@@ -252,12 +258,13 @@ export let runJobs = async (jobs, opt = {}) => {
     let keyOf = (j) => jobKey(j, O.protocol)
     let keyById = new Map(jobs.map((j) => [j.id, keyOf(j)]))
     let outFiles = () => fs.readdirSync(fd).filter((f) => /^out_w\d+\.jsonl$/.test(f)).sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0])).map((f) => path.join(fd, f))
-    let readRows = () => {
+    let readRows = (fps = outFiles()) => {
         let rows = []
-        for (let fp of outFiles()) { for (let l of fs.readFileSync(fp, 'utf8').split(/\r?\n/).filter(Boolean)) { try { rows.push(JSON.parse(l)) } catch (e) {} } }
+        for (let fp of fps.filter((x) => fs.existsSync(x))) { for (let l of fs.readFileSync(fp, 'utf8').split(/\r?\n/).filter(Boolean)) { try { rows.push(JSON.parse(l)) } catch (e) {} } }
         return rows
     }
     let results = new Map(), rs = [], spawned = 0
+    let lostWhyOf = () => null //job 鍵 → 評估它而未寫出結果即結束之 worker 之結束原因(無人認領或無歸屬 ⇒ null)
     let done = false
     try {
         let doneKeys = new Set(readRows().filter((r) => !O.retryFailed || r.ok === true).map((r) => r.key).filter(Boolean))
@@ -273,37 +280,71 @@ export let runJobs = async (jobs, opt = {}) => {
             let want = Math.max(1, Math.min(O.workers, sorted.length))
             let slotOpt = O.slots ? { max: slotsMax } : null
             let first = O.slots ? acquireSlots(O.slots.dir, { want, ...slotOpt, timeoutMs: rdSlots.num('timeoutMs', 3600000, { gt: 0 }, 'a positive number') }) : range(want).map(() => null)
-            let procs = [], live = 0, held = []
+            //已取得之槽位一律先登記於 held(其後任何一步失敗皆由各 worker 之結束或 finally 釋放)
+            let procs = [], live = 0, replaced = 0, held = first.filter(Boolean)
+            let unclaimed = () => { try { return sorted.length - fs.readdirSync(fdClaims).length } catch (e) { return 0 } }
+            //第 k 件之認領者(worker 序;未認領或未留歸屬 ⇒ null)
+            let ownerOf = (k) => { try { let m = fs.readdirSync(path.join(fdClaims, String(k))).map((f) => f.match(/^out_w(\d+)\.jsonl$/)).find(Boolean); return m ? Number(m[1]) : null } catch (e) { return null } }
+            lostWhyOf = (key) => { let i = ownerOf(sorted.findIndex((j) => keyById.get(j.id) === key)); let r = rs.find((x) => x.i === i); return r ? r.why : null }
+            //worker i 認領過之件數, 及其中未寫出結果者之件數
+            let claimsOf = (i) => {
+                let mine = sorted.filter((j, k) => ownerOf(k) === i).map((j) => keyById.get(j.id))
+                let has = new Set(readRows([path.join(fd, `out_w${i}.jsonl`)]).map((r) => r.key))
+                return { n: mine.length, nLost: mine.filter((k) => !has.has(k)).length }
+            }
             let spawnWorker = (handle) => {
                 let i = spawned++
                 let fpOut = path.join(fd, `out_w${i}.jsonl`)
                 let fpLog = path.join(fd, `w${i}.log`)
-                let log = fs.openSync(fpLog, 'a')
-                let args = [WORKER, '--module', O.evaluatorModule, '--queue', fpQueue, '--claims', fdClaims, '--out', fpOut, '--ctx', JSON.stringify(O.ctxOpt || {}), '--protocol', JSON.stringify(O.protocol || {}), ...(O.retryFailed ? ['--retry-failed'] : [])]
-                //windowsHide: 由無主控台之行程(detached / 排程 / 常駐服務)呼叫時, 未設即每個 worker 各開一個終端機視窗(Windows; 使用端 Gitea #127)
-                let p = spawn(process.execPath, args, { stdio: ['ignore', log, log], cwd: O.cwd || process.cwd(), env: { ...process.env, ...(O.env || {}) }, windowsHide: true })
+                let log = null, ended = false, settle = null
                 live++
-                if (handle) { held.push(handle) }
-                if (trace) { trace('spawn', { worker: i }) }
-                //各 worker 結束即釋放自己那一格槽位(2026-09-24:原為整批結束才釋放 ⇒ 他 session 之 acquireSlots 只能乾等最慢那個 worker)
-                procs.push(new Promise((resolve) => p.on('exit', (code) => {
-                    fs.closeSync(log)
-                    live--
-                    if (handle) { releaseSlots([handle]); held = held.filter((h) => h !== handle) }
-                    resolve({ i, code, fpOut, fpLog })
-                })))
+                //worker 之結束只處理一次(error 與 exit 皆可能來, 先到者為準):關日誌 → 補起, 或釋放自己那一格槽位 → 了結
+                //  各 worker 結束即釋放(2026-09-24:原為整批結束才釋放 ⇒ 他 session 之 acquireSlots 只能乾等最慢那個 worker)
+                procs.push(new Promise((resolve) => {
+                    settle = (code, why) => {
+                        if (ended) { return }
+                        ended = true
+                        if (log !== null) { try { fs.closeSync(log) } catch (e) {} }
+                        live--
+                        let bad = code !== 0
+                        let again = false
+                        //佇列已全數認領之正常結束者不必查歸屬(正常結束 = 走完整個佇列 ⇒ 其時必無未認領者)
+                        if (bad || unclaimed() > 0) {
+                            let c = { n: 0, nLost: 0 }
+                            try { c = claimsOf(i) } catch (e) {} //讀不到(檔案被占用等)⇒ 判不出歸屬, 不補起
+                            again = (bad || c.nLost > 0) && c.n > 0 && unclaimed() > 0
+                        }
+                        if (again) { replaced++; spawnWorker(handle) }
+                        else if (handle) { held = held.filter((h) => h !== handle); try { releaseSlots([handle]) } catch (e) {} }
+                        resolve({ i, code, why, fpOut, fpLog })
+                    }
+                }))
+                try {
+                    log = fs.openSync(fpLog, 'a')
+                    let args = [WORKER, '--module', O.evaluatorModule, '--queue', fpQueue, '--claims', fdClaims, '--out', fpOut, '--ctx', argCtx, '--protocol', argProtocol, ...(O.retryFailed ? ['--retry-failed'] : [])]
+                    //windowsHide: 由無主控台之行程(detached / 排程 / 常駐服務)呼叫時, 未設即每個 worker 各開一個終端機視窗(Windows; 使用端 Gitea #127)
+                    let p = spawn(process.execPath, args, { stdio: ['ignore', log, log], cwd: O.cwd || process.cwd(), env: { ...process.env, ...(O.env || {}) }, windowsHide: true })
+                    p.on('error', (e) => settle(null, `啟動失敗 ${e.code || e.message}`))
+                    p.on('exit', (code, signal) => settle(code, signal || String(code)))
+                    if (trace) { trace('spawn', { worker: i }) }
+                }
+                catch (e) { settle(null, `啟動失敗 ${e.code || e.message}`) }
             }
             let timer = null
             try {
                 for (let h of first) { spawnWorker(h) }
-                let unclaimed = () => { try { return sorted.length - fs.readdirSync(fdClaims).length } catch (e) { return 0 } }
                 if (O.slots && spawned < want) {
                     timer = setInterval(() => {
-                        //全部 worker 已結束(含啟動即失敗)⇒ 不再補開(免對壞掉之評估器無限重開)
-                        if (spawned >= want || live === 0) { clearInterval(timer); timer = null; return }
-                        let need = Math.min(want - spawned, unclaimed())
+                        //全部 worker 已結束(含啟動即失敗)⇒ 不再補開(免對壞掉之評估器無限重開);補起者不計入所求
+                        let n = spawned - replaced
+                        if (n >= want || live === 0) { clearInterval(timer); timer = null; return }
+                        let need = Math.min(want - n, unclaimed())
                         if (need <= 0) { return }
-                        for (let h of tryAcquireSlots(O.slots.dir, { want: need, ...slotOpt })) { spawnWorker(h) }
+                        let more = []
+                        //試取失敗(槽位夾暫時不可寫等)⇒ 本次不補, 下一次再試(計時器內之例外無人接)
+                        try { more = tryAcquireSlots(O.slots.dir, { want: need, ...slotOpt }) } catch (e) { return }
+                        held.push(...more)
+                        for (let h of more) { spawnWorker(h) }
                     }, O.expandMs)
                 }
                 //等到「本輪等待期間無新 worker 加開」為止(補槽可能於等待中加開)
@@ -319,7 +360,8 @@ export let runJobs = async (jobs, opt = {}) => {
             }
         }
         for (let row of readRows()) { if (row.key && keyById.get(row.id) === row.key) { let prev = results.get(row.id); if (!prev || row.ok === true || prev.ok !== true) { results.set(row.id, row) } } }
-        for (let j of jobs) { if (!results.has(j.id)) { results.set(j.id, { id: j.id, ok: false, error: `worker 無結果(exit ${rs.map((r) => r.code).join(',')};log ${fd})` }) } }
+        //無結果者:評估中之 worker 已結束 ⇒ 指明該 worker 之離開碼;無人認領 ⇒ 列全部 worker 之結束原因
+        for (let j of jobs) { if (!results.has(j.id)) { let why = lostWhyOf(keyById.get(j.id)); results.set(j.id, { id: j.id, ok: false, error: `worker 無結果(exit ${why !== null ? `${why}:評估此 job 之 worker 未寫出結果即結束` : sortBy(rs, 'i').map((r) => r.why).join(',')};log ${fd})` }) } }
         done = true
     }
     finally {

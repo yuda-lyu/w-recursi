@@ -20,6 +20,8 @@ import { specHash, nowIso } from '../core/canonical.mjs'
 import { pidAlive } from '../core/proc.mjs'
 import { readerOf, strictChildPath } from '../core/optNum.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
+import isestr from 'wsemi/src/isestr.mjs'
+import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
 
@@ -97,8 +99,11 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
         }
     }
     let readNode = (id) => { let fp = fpNode(id); if (!fs.existsSync(fp)) { return null } return parseJsonText(gunzip(fs.readFileSync(fp), fp).toString('utf8'), fp) }
-    //寫入目標之節點 id 須為單一檔名片段(節點檔落在 nodes 夾之內);讀取類(getNode / hasNode / fpNode)不檢
-    let fpWrite = (id, name) => strictChildPath(paths.nodes, String(id), `${id}.json.gz`, name)
+    //寫入目標之節點 id 須為非空字串(undefined、數字等轉成字串會得另一個 id 或無 id 之索引列)且為單一檔名片段(節點檔落在 nodes 夾之內);讀取類(getNode / hasNode / fpNode)不檢
+    let fpWrite = (id, name) => {
+        if (!isestr(id)) { throw new Error(`invalid ${name}: must be a non-empty string`) }
+        return strictChildPath(paths.nodes, id, `${id}.json.gz`, name)
+    }
     let writeNodeFile = (node) => writeFileAtomic(fpWrite(node.id, 'node.id'), zlib.gzipSync(Buffer.from(JSON.stringify(node), 'utf8'))) //原子寫(2026-09-24:鎖外之 getNode 不再讀到截斷檔)
     let summarize = domain.summarize || ((spec) => JSON.stringify(spec).slice(0, 80))
     let carrierOf = domain.carrierOf || (() => null)
@@ -197,7 +202,7 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
                 }
                 writeNodeFile(stub)
                 let row = indexRowOf(stub)
-                upsertRow(rows, row); byId[it.id] = row
+                upsertRow(rows, row); setOwnKey(byId, it.id, row)
                 backlink(stub)
                 claimed.push(it)
             }
@@ -207,23 +212,28 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     }
 
     //改狀態(只動 status / notes / claim;用於釋放認領、標無效)
-    let setStatus = (ids, status, { notes = null, clearClaim = true } = {}) => lock(() => {
-        let rows = listIndex()
-        let set = new Set(castArray(ids))
-        let done = []
-        for (let r of rows) {
-            if (!set.has(r.id)) { continue }
-            let n = readNode(r.id)
-            if (!n) { continue }
-            n.status = status; n.updatedAt = nowIso()
-            if (notes) { n.notes = { ...(n.notes || {}), ...notes } }
-            if (clearClaim) { n.claim = null }
-            writeNodeFile(n)
-            upsertRow(rows, indexRowOf(n)); done.push(r.id)
-        }
-        writeJsonl(paths.index, rows)
-        return done
-    })
+    let setStatus = (ids, status, { notes = null, clearClaim = true } = {}) => {
+        //全部 id 先檢查(任一不合 ⇒ 整批不寫), 先於取鎖
+        let list = castArray(ids)
+        list.forEach((id, i) => { fpWrite(id, `ids[${i}]`) })
+        return lock(() => {
+            let rows = listIndex()
+            let set = new Set(list)
+            let done = []
+            for (let r of rows) {
+                if (!set.has(r.id)) { continue }
+                let n = readNode(r.id)
+                if (!n) { continue }
+                n.status = status; n.updatedAt = nowIso()
+                if (notes) { n.notes = { ...(n.notes || {}), ...notes } }
+                if (clearClaim) { n.claim = null }
+                writeNodeFile(n)
+                upsertRow(rows, indexRowOf(n)); done.push(r.id)
+            }
+            writeJsonl(paths.index, rows)
+            return done
+        })
+    }
 
     //回收遺留認領:planned / running 且認領者行程已死(或無認領紀錄)⇒ stale(可重提)
     //  2026-09-26(審查):原本「認領逾 staleMs(2 小時)」亦判死 ⇒ 評估逾 2 小時之臂(等槽 + 單臂 3,701 秒已有實例)被他 session 回收重提 ⇒ 重複評估;

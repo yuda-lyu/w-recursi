@@ -1,9 +1,9 @@
 import castArray from 'lodash-es/castArray.js'
 import isArray from 'lodash-es/isArray.js'
 import isFunction from 'lodash-es/isFunction.js'
-import isPlainObject from 'lodash-es/isPlainObject.js'
 import keys from 'lodash-es/keys.js'
 import toPairs from 'lodash-es/toPairs.js'
+import isPlainObj from 'wsemi/src/isPlainObj.mjs'
 
 
 //領域介面(依賴注入)之單一來源(2026-09-25 收斂):已知鍵 → { type, required?, doc }
@@ -50,10 +50,13 @@ export const DOMAIN_KEYS = {
     policyDevText: { type: 'function', doc: 'policyDevText({ why }) → 策略開發請求之文字' },
     generationText: { type: 'function', doc: 'generationText({ … }) → 生成請求之文字' },
 }
-let typeOf = (v) => (isArray(v) ? 'array' : isFunction(v) ? 'function' : isPlainObject(v) ? 'object' : typeof v)
-//→ { errors:[字串], unknown:[鍵] };null / undefined 視為未給(不檢型別)
+//型別名;'object' 只指一般物件(原型為 Object.prototype 或 null, 含模組命名空間):引擎以展開或 lodash 取其自有鍵, 類別實例等之方法在原型上而讀不到
+const NOT_PLAIN = '類別實例等非一般物件'
+let typeOf = (v) => (isArray(v) ? 'array' : isFunction(v) ? 'function' : isPlainObj(v) ? 'object' : typeof v === 'object' ? NOT_PLAIN : typeof v)
+let typeName = (t) => (t === 'object' ? '一般物件(object)' : t)
+//→ { errors:[字串], unknown:[鍵] };null / undefined 視為未給(不檢型別);領域本身給了而非一般物件 ⇒ 只回該項錯誤(不讀其鍵)
 /**
- * 檢查領域介面:必填、型別、未知鍵(null 與 undefined 視為未給)
+ * 檢查領域介面:必填、型別、未知鍵(null 與 undefined 視為未給)。領域本身與型別為 object 之各鍵(gates、hooks、evaluator 等)皆須為一般物件(原型為 Object.prototype 或 null);類別實例、陣列、字串等列入 errors
  *
  * @param {Object} [domain={}] 輸入領域物件
  * @returns {Object} 回傳 { errors:Array(字串), unknown:Array(未知鍵) }
@@ -67,11 +70,13 @@ let typeOf = (v) => (isArray(v) ? 'array' : isFunction(v) ? 'function' : isPlain
  */
 export let checkDomain = (domain = {}) => {
     let errors = [], unknown = []
+    if (domain === null) { domain = {} }
+    if (typeOf(domain) !== 'object') { return { errors: [`domain 須為一般物件, 實為 ${typeOf(domain)}`], unknown } }
     for (let [k, spec] of toPairs(DOMAIN_KEYS)) {
         let v = domain[k]
         if (v === null || v === undefined) { if (spec.required) { errors.push(`domain.${k} 必填(${spec.doc})`) } continue }
         let want = castArray(spec.type)
-        if (!want.includes(typeOf(v))) { errors.push(`domain.${k} 型別應為 ${want.join(' | ')}, 實為 ${typeOf(v)}(${spec.doc})`) }
+        if (!want.includes(typeOf(v))) { errors.push(`domain.${k} 型別應為 ${want.map(typeName).join(' | ')}, 實為 ${typeOf(v)}(${spec.doc})`) }
     }
     for (let k of keys(domain)) { if (!Object.hasOwn(DOMAIN_KEYS, k)) { unknown.push(k) } }
     return { errors, unknown }

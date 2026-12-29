@@ -1,4 +1,5 @@
 import path from 'path'
+import isbol from 'wsemi/src/isbol.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
@@ -100,6 +101,26 @@ export let strictChildPath = (dir, seg, file, name) => {
         throw new Error(`invalid ${name}: must be a valid file name without path separators or ".."`)
     }
     return fp
+}
+
+/**
+ * 布林選項之檢查(explore、dream、auto 之入口;先於任何寫入):所列之鍵未給(undefined / null)⇒ 通過;給了而非布林(如字串 'false'、數字)⇒ 拋固定訊息(不回顯給定之值)。
+ * 以真假值判讀會把 'false' 當成開啟、以 === true 判讀會把 'true' 當成未給,兩者皆不報錯
+ *
+ * @param {Object|null} opt 輸入選項
+ * @param {Array} names 輸入須為布林之鍵名
+ * @returns {undefined} 皆合時無回傳
+ * @throws {Error} 任一鍵給了而非布林時拋出
+ * @example
+ * checkBools({ dry: true, accept: undefined }, ['dry', 'accept'])
+ * try { checkBools({ dry: 'false' }, ['dry']) } catch (e) { console.log(e.message) }
+ * // => invalid opt.dry: must be a boolean
+ */
+export let checkBools = (opt, names) => {
+    for (let k of names) {
+        let v = opt?.[k]
+        if (v !== undefined && v !== null && !isbol(v)) { throw new Error(`invalid opt.${k}: must be a boolean`) }
+    }
 }
 
 //預算鍵之下限(cfg.budget 與 explore 之單次覆寫共用):臂數類為非負整數;行程數類為正整數

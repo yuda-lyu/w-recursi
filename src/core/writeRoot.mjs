@@ -7,15 +7,17 @@ import isstr from 'wsemi/src/isstr.mjs'
 //寫域守門(2026-10-09;預寫沙箱之防誤寫 —— 某次事故:沙箱之 CLI 經墊片指向真模組, 漏打 --dry 即以未審之碼寫生產之輪夾 / 清單)
 //  環境變數 RSI_WRITE_ROOT 有值 ⇒ 本套件之寫入之目標須在所列之根之下, 否則拋錯(訊息含目標與根;e.code = 'ERSI_WRITE_ROOT', e.target, e.roots)
 //    受守者:jsonl 原語 writeFileAtomic / appendJsonl(writeJson / writeJsonl 經前者;樹之節點 / index / 前緣 / lore、輪夾之 plan / summary、策略夾之標記 / 分數)、
+//            狀態根之資料夾之建立(paths.ensure:tree、nodes、rounds、policies、candidates 與評估暫存夾 paths.tmp 全部判過才建)、
 //            explore 之取輪號(建輪夾)與 report.md、auto 之 report.md、生成 / 策略開發請求之文字與標記之清除、dream --accept 之升版寫檔、init 之策略檔
-//    不守(刻意):槽位 / 鎖之 owner 與 .max(跨 session 之協調狀態 —— 沙箱須與生產共用全域槽位, 否則 worker 上限失守)、runner / worker 之 job 暫存(paths.tmp)、刪除他人之鎖 / 槽
+//    不守(刻意):槽位 / 鎖之 owner 與 .max(跨 session 之協調狀態 —— 沙箱須與生產共用全域槽位, 否則 worker 上限失守)、runner / worker 於 paths.tmp 內所寫之 job 檔、刪除他人之鎖 / 槽
 //  值 = 一或多個根(以 path.delimiter 分隔:Windows「;」、POSIX「:」);相對路徑依 cwd 解析;空字串 / 只有空白 = 未設
 //  判定:目標之絕對路徑(path.resolve)在某根之下(wsemi isPathInside:兩者之根須相同、以 path.relative 分段;Windows 不分大小寫)**且**依實體位置亦在某根之下(isPathInside 之 real:最近之既存上層之實際路徑再接回其餘段, 不在內者另以 dev / ino 身分比對)
 //    ⇒ `..` 穿越、同前綴之兄弟夾(<根>x)、經 junction / 符號連結指出根外者皆擋;根本身(含檔案系統根)不作為寫入之目標;
 //    含 NUL 者、根下某段為磁碟代號形(如「C:」)且其下尚有段者、伺服器名為磁碟代號形之 UNC 亦擋(2026-11-30)
 //    實際位置讀不到者(懸空之符號連結或 junction:寫入會經連結建立於他處;權限等錯誤)⇒ 不可寫(該根視為不符, 多根時他根照常判定)
 //  未設 ⇒ 不做任何檢查(行為逐位不變)
-//  沙箱之用法:RSI_WRITE_ROOT=<沙箱夾>;研究須寫共用快取 / job 暫存者另列其根(如 <沙箱夾>;<共用快取夾>;<job 暫存夾>), 或以領域自訂之環境變數(如快取夾位置)指入沙箱
+//  沙箱之用法:RSI_WRITE_ROOT=<沙箱夾>;研究須寫共用快取者另列其根, 或以領域自訂之環境變數(如快取夾位置)指入沙箱;
+//    評估暫存夾另指於沙箱外者(cfg.tmpDir)須列其上層夾(根本身不作為寫入之目標)
 //  領域端直呼 fs 之寫者不經本守門;新寫者宜經 jsonl 原語或先呼叫 assertWriteRoot
 /**
  * 寫域守門之環境變數名:有值(一或多個根,以 path.delimiter 分隔)⇒ 本套件之寫入須在所列之根之下;未設 ⇒ 不檢

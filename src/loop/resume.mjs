@@ -345,7 +345,8 @@ export let addToRoundOf = (rsi, req, opt = {}) => {
 
 //接手可接續之輪(explore 起跑時;cfg.resume):回 null(無可接續 / 未接到)或接手之內容
 //  同一把樹鎖內(store.resumeClaims 之 guard):輪尚未結束(他 session 未結案)且心跳未存活 ⇒ 登記本程序(起心跳 + 進行中集合), 再逐項 CAS;任一項之認領者存活 ⇒ 全部不接手
-let takeoverOf = (rsi, by) => {
+//  check(輪號)(可省):治理之把關, 以所接手之輪號問, 不放行即拋;先於登記持有者與任何寫入
+let takeoverOf = (rsi, by, check = null) => {
     let cand = resumableRoundOf(rsi)
     if (!cand) { return null }
     let { store } = rsi
@@ -356,6 +357,7 @@ let takeoverOf = (rsi, by) => {
     let selfActive = activeRounds.has(fdKey)
     let { items, doneIds, pendIds, envOf } = roundItemsOf(rsi, st)
     readResumed(fd) //F17:resumed.json 讀不到 ⇒ 於認領之前拋(不接手、不寫任何檔)
+    if (check) { check(round) }
     let hb = null
     let guard = () => {
         if (fs.existsSync(path.join(fd, 'summary.json')) || hbLiveOf(rsi, fd)) { return false }
@@ -363,17 +365,19 @@ let takeoverOf = (rsi, by) => {
         hb = startHeartbeat(fd, { ms: get(rsi.cfg, 'generation.heartbeatMs', HEARTBEAT_MS) })
         return true
     }
-    let r = null
-    //guard 已起心跳並登記, 其後逐項判定或寫檔拋錯 ⇒ 撤除心跳與登記再拋(不留存活之心跳而使他 session 與本程序之後之續跑誤判本輪存活)
-    try { r = store.resumeClaims(pendIds, { round, by, guard, rerun: pendIds, isLive: claimLiveOf(selfActive) }) }
-    catch (e) { if (hb) { hb.stop(true); activeRounds.delete(fdKey) } throw e }
-    if (r.aborted || r.live.length || (!r.claimed.length && !doneIds.length)) {
-        if (hb) { hb.stop(true) }
-        if (!r.aborted) { activeRounds.delete(fdKey) }
-        return null
+    let r = null, keep = null, stubs = null
+    //guard 已起心跳並登記, 其後逐項判定、寫檔或讀節點檔拋錯 ⇒ 撤除心跳與登記再拋(不留存活之心跳而使他 session 與本程序之後之續跑誤判本輪存活)
+    try {
+        r = store.resumeClaims(pendIds, { round, by, guard, rerun: pendIds, isLive: claimLiveOf(selfActive) })
+        if (r.aborted || r.live.length || (!r.claimed.length && !doneIds.length)) {
+            if (hb) { hb.stop(true) }
+            if (!r.aborted) { activeRounds.delete(fdKey) }
+            return null
+        }
+        keep = new Set([...doneIds, ...r.claimed])
+        stubs = new Map([...keep].map((id) => [id, store.getNode(id)]))
     }
-    let keep = new Set([...doneIds, ...r.claimed])
-    let stubs = new Map([...keep].map((id) => [id, store.getNode(id)]))
+    catch (e) { if (hb) { hb.stop(true); activeRounds.delete(fdKey) } throw e }
     let stripStale = (notes) => { if (!isPlainObject(notes) || !notes.stale) { return notes || null } let x = { ...notes }; delete x.stale; return size(x) ? x : null }
     let ok = items.filter((it) => keep.has(it.id)).map((it) => { let n = stubs.get(it.id) || {}; return { ...it, specHash: it.specHash || specHash(it.spec), envHash: envOf(it.spec), parentId: it.parentId || n.parent || 'root', evidence: n.evidence || null, notes: stripStale(n.notes), policy: pj.policy } })
     let toClaim = ok.map((it) => { let n = stubs.get(it.id) || {}; return { id: it.id, spec: it.spec, specHash: it.specHash, parentId: it.parentId, origin: n.origin || {}, evidence: it.evidence, notes: it.notes } })
@@ -439,11 +443,11 @@ let warned = new Set()
 let warnOnce = (key, msg) => { if (!warned.has(key)) { warned.add(key); console.warn(msg) } }
 
 /**
- * 輪內續跑之一次 explore 之工作階段(explore 內部用;cfg.resume 未設、乾跑或 opt.resume === false ⇒ on 為 false,其後各步皆不寫任何檔)。start() 接手可接續之輪(未接手 ⇒ 結案心跳與認領皆已死之舊開著之輪,Q1);opt.expectRound(正整數;cfg.resume 時有效)⇒ 本次未接手該輪即拋 code RSI_ROUND_MISMATCH,不開新輪、不寫任何檔(乾跑與 opt.resume === false 不接續,亦拋)
+ * 輪內續跑之一次 explore 之工作階段(explore 內部用;cfg.resume 未設、乾跑或 opt.resume === false ⇒ on 為 false,其後各步皆不寫任何檔)。start({ check, within }) 接手可接續之輪(check(輪號) 於登記為持有者之前呼叫,拋錯即不接手亦不寫任何檔;within(fn) 為接手之外層鎖;皆可省);abandon() 於開新輪前結案心跳與認領皆已死之舊開著之輪(Q1;已接手者不動);opt.expectRound(正整數;cfg.resume 時有效)⇒ 本次未接手該輪即拋 code RSI_ROUND_MISMATCH,不開新輪、不寫任何檔(乾跑與 opt.resume === false 不接續,亦拋)
  *
  * @param {Object} rsi 輸入 createRsi 組出之實例
  * @param {Object} [O={}] 輸入 explore 之 opt(已併預設):{ by, dry, resume, expectRound, shouldPause }
- * @returns {Object} 回傳工作階段 { on, RS, abandoned, start(), bind(fd, round, hbBox), tagOf(round), resumableOf(o), noteResumed(), reconcile(jobs), commitRecord(it, node, job), makeAdds(o), afterSummary() }
+ * @returns {Object} 回傳工作階段 { on, RS, abandoned, start(o), abandon(), bind(fd, round, hbBox), tagOf(round), resumableOf(o), noteResumed(), reconcile(jobs), commitRecord(it, node, job), makeAdds(o), afterSummary() }
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -454,7 +458,7 @@ let warnOnce = (key, msg) => { if (!warned.has(key)) { warned.add(key); console.
  * let domain = { name: 'toy', score: (raw) => ({ S: raw.v, ladder: 0, flags: {} }), operators: [], carriers: { root: { x: 0 } }, evaluator: { mode: 'inProcess', evaluate: async (spec) => ({ v: spec.x }) } }
  * let rsi = createRsi({ root: dir, domain, resume: true }).init()
  * let ss = makeRoundResume(rsi, { by: 'demo' })
- * console.log(ss.on, ss.start(), ss.abandoned.length)
+ * console.log(ss.on, ss.start(), ss.abandon().length)
  * // => true null 0
  * try { makeRoundResume(rsi, { by: 'demo', expectRound: 1 }).start() } catch (e) { console.log(e.code) }
  * // => RSI_ROUND_MISMATCH
@@ -467,15 +471,19 @@ export let makeRoundResume = (rsi, O = {}) => {
     let spawnMode = get(rsi.runnerOpt(), 'mode', null) === 'spawn'
     let S = { on, RS: null, abandoned: [], fd: null, round: null, tag: null }
     let mismatch = () => errOf('explore:本次未接續 opt.expectRound 所指之輪(無可接續之輪、輪號不同、認領者存活,或乾跑 / opt.resume 為 false);未開新輪、未寫任何檔', 'RSI_ROUND_MISMATCH')
-    S.start = () => {
+    S.start = ({ check = null, within = (fn) => fn() } = {}) => {
         if (!on) { if (expect !== null) { throw mismatch() } return null }
         //F11:spawn 模式之 runner 不支援節點之間之暫停與執行中之加派 ⇒ 給 shouldPause 即警告一次(加派於起跑時取;其後之請求於輪末記 roundClosed)
         if (spawnMode && isFunction(O.shouldPause)) { warnOnce('spawnPause', 'w-recursi explore:spawn 模式不支援節點之間之暫停(opt.shouldPause 之 nodes 階段不生效);執行中之加派要到輪末才記 rejected(roundClosed)') }
         if (expect !== null) { let c = resumableRoundOf(rsi); if (!c || c.round !== expect) { throw mismatch() } }
-        S.RS = takeoverOf(rsi, O.by)
+        S.RS = within(() => takeoverOf(rsi, O.by, check))
         if (!S.RS && expect !== null) { throw mismatch() }
-        if (!S.RS) { S.abandoned = abandonRoundsOf(rsi, O.by) }
         return S.RS
+    }
+    //開新輪之前(把關與選臂之終檢之後、取號之前 ⇒ 被拒者不寫任何檔):結案心跳與認領皆已死之舊開著之輪;已接手者不動
+    S.abandon = () => {
+        if (on && !S.RS) { S.abandoned = abandonRoundsOf(rsi, O.by) }
+        return S.abandoned
     }
     //輪夾定了之後:登記本程序之進行中(同程序之認領 / 心跳視為存活);hbBox.release 於 explore 結束時撤除
     S.bind = (fd, round, hbBox) => {

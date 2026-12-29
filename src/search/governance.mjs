@@ -216,7 +216,9 @@ export let applyArmExtensions = (catalog, ext) => {
         }
         else { throw new Error(`臂目錄之擴充:arms[${i}] 之 op 須為 add / revise / retire`) }
     }
-    return { ...(isPlainObject(catalog) ? catalog : {}), layers, arms }
+    //基底之層表給了而不合者原樣留下, 由目錄之檢查拒之(不以空表蓋掉)
+    let badLayers = isPlainObject(catalog) && !isNil(catalog.layers) && !isPlainObject(catalog.layers)
+    return { ...(isPlainObject(catalog) ? catalog : {}), layers: badLayers ? catalog.layers : layers, arms }
 }
 
 /**

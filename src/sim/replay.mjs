@@ -6,8 +6,10 @@ import isArray from 'lodash-es/isArray.js'
 import isFinite from 'lodash-es/isFinite.js'
 import isFunction from 'lodash-es/isFunction.js'
 import isNumber from 'lodash-es/isNumber.js'
+import isObject from 'lodash-es/isObject.js'
 import isPlainObject from 'lodash-es/isPlainObject.js'
 import map from 'lodash-es/map.js'
+import mapValues from 'lodash-es/mapValues.js'
 import max from 'lodash-es/max.js'
 import mean from 'lodash-es/mean.js'
 import pickBy from 'lodash-es/pickBy.js'
@@ -17,6 +19,7 @@ import sortBy from 'lodash-es/sortBy.js'
 import sum from 'lodash-es/sum.js'
 import uniq from 'lodash-es/uniq.js'
 import { specHash } from '../core/canonical.mjs'
+import cloneData from 'wsemi/src/cloneData.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import { readerOf } from '../core/optNum.mjs'
 
@@ -83,13 +86,47 @@ let medianOf = (a) => { let s = sortBy(a.filter(isFinite)); return s.length ? (s
 export let aliasMapOfNodes = (nodes, env) => (env && env.aliasOf ? env.aliasOf((nodes || []).filter((n) => n.status === 'executed' && n.score)) : new Map())
 
 /**
- * 夢境模擬器:在樹上重放一支探索策略,不呼叫模型、不跑評估。策略每輪提出要展開之子 spec;若已是樹中「已執行」節點,揭露其已存分數並記真實成本;樹裡沒有者記 unknown(扣預設成本、不揭露)。J = 品質項(揭露節點之最高 S,有行為格時為各格〔階梯 ≥ targetLadder 之節點〕最高 S 之和)− λ·cost/1000 + μ·利用率。時間切分(startRound)只以該輪以前之節點為起始可見;策略只看策略視圖(遮蔽)
+ * 計畫之形:須為物件(非陣列、非函式、非 Promise);expand、novelty、global 給了須為物件之陣列
+ *
+ * @param {*} plan 輸入策略之回傳
+ * @returns {String|null} 回傳不合之說明;合者 null
+ * @example
+ * console.log(planErrorOf({ expand: [], novelty: [] }), planErrorOf(null), planErrorOf({ expand: 5 }))
+ * // => null 策略未回傳計畫物件 計畫之 expand 須為物件之陣列
+ */
+export let planErrorOf = (plan) => {
+    if (!isObject(plan) || isArray(plan) || isFunction(plan)) { return '策略未回傳計畫物件' }
+    if (isFunction(plan.then)) { return '策略回傳 Promise(須為同步函式)' }
+    for (let k of ['expand', 'novelty', 'global']) { if (plan[k] && !(isArray(plan[k]) && plan[k].every(isObject))) { return `計畫之 ${k} 須為物件之陣列` } }
+    return null
+}
+/**
+ * 評分結果之失敗原因(evaluatePolicy 之回傳;策略於全樣本或任一時間切分拋錯或回傳非計畫物件)
+ *
+ * @param {Object|null} score 輸入 evaluatePolicy 之回傳
+ * @returns {String|null} 回傳原因;無失敗者 null
+ * @example
+ * console.log(scoreErrorOf({ inSample: { J: 1 }, timeSplits: [{ J: 1 }, { error: 'boom' }] }), scoreErrorOf({ inSample: { J: 1 }, timeSplits: [] }))
+ * // => boom null
+ */
+export let scoreErrorOf = (score) => get([get(score, 'inSample', null), ...get(score, 'timeSplits', [])].find((x) => get(x, 'error')), 'error', null)
+//策略所見之視圖與載體皆為副本:策略改寫其所得之物件只影響它自己, 不改到樹上節點、領域物件與其他策略之評分(引擎計分一律以原節點取視圖)
+//  同一次評分內每個節點只複製一次(各重放輪與各切分共用該副本):逐次複製使回放耗時增數倍;凍結則使就地改寫規格之領域算子拋錯而被登錄表當成無子規格
+let makeCopies = (env) => {
+    let views = new Map(), specs = new WeakMap()
+    return {
+        viewOf: (n) => { if (!views.has(n)) { views.set(n, cloneData(env.viewOf(n, null))) } return views.get(n) },
+        specOf: (s) => { if (!isObject(s)) { return s } if (!specs.has(s)) { specs.set(s, cloneData(s)) } return specs.get(s) },
+    }
+}
+/**
+ * 夢境模擬器:在樹上重放一支探索策略,不呼叫模型、不跑評估。策略每輪提出要展開之子 spec;若已是樹中「已執行」節點,揭露其已存分數並記真實成本;樹裡沒有者記 unknown(扣預設成本、不揭露)。J = 品質項(揭露節點之最高 S,有行為格時為各格〔階梯 ≥ targetLadder 之節點〕最高 S 之和)− λ·cost/1000 + μ·利用率。時間切分(startRound)只以該輪以前之節點為起始可見;策略只看策略視圖(遮蔽),所得之視圖與載體皆為副本
  *
  * @param {Function} policyFn 輸入策略 (view, budget, ctx) => plan
  * @param {Array} nodes 輸入全部節點
  * @param {Object} env 輸入 { viewOf(node, aliasOf) → 視圖, aliasOf(nodes) → Map, makeCtx(executedSet, views, lineage) → ctx, costOf?(node) }
  * @param {Object} [opt={}] 輸入 DEFAULT_SIM 之覆寫 + { startRound, targetIds, aliasMap, structural }
- * @returns {Object} 回傳 { J, bestS, qd, nCells, ladderGain, revealed, unknown, duplicates, cost, util, targets, revealedIds, globalShort, structuralShort, unknownCost };策略拋錯 ⇒ { J:-Infinity, error }
+ * @returns {Object} 回傳 { J, bestS, qd, nCells, ladderGain, revealed, unknown, duplicates, cost, util, targets, revealedIds, globalShort, structuralShort, unknownCost };策略拋錯或回傳非計畫物件 ⇒ { J:-Infinity, error }
  * @example
  * let nodes = [
  *     { id: 'a', status: 'executed', round: 0, spec: { x: 0 }, score: { S: 1, ladder: 1 }, cost: { replays: 10 } },
@@ -101,7 +138,9 @@ export let aliasMapOfNodes = (nodes, env) => (env && env.aliasOf ? env.aliasOf((
  * console.log(r.revealed, r.bestS, r.cost)
  * // => 1 5 10
  */
-export let simulate = (policyFn, nodes, env, opt = {}) => {
+export let simulate = (policyFn, nodes, env, opt = {}) => simulateOn(policyFn, nodes, env, opt, makeCopies(env))
+//copies:同一策略之各次重放共用之副本(evaluatePolicy 傳入)
+let simulateOn = (policyFn, nodes, env, opt, copies) => {
     let O = { ...DEFAULT_SIM, ...cleanSimOpt(opt) }
     let all = nodes.filter((n) => n.status === 'executed' && n.score)
     let hashOf = (n) => n.specHash || specHash(n.spec)
@@ -120,7 +159,7 @@ export let simulate = (policyFn, nodes, env, opt = {}) => {
     let targets = fromPairs((O.targetIds || []).map((id) => [id, null]))
     //視圖之 children 只留可見節點(2026-09-23 登記:原樣傳入全樹之 children ⇒ 未來資訊外洩;子數已滿之父於時間切分中被
     //  策略之「每節點子數上限」排除, 某領域之留出切分因此 0 揭露、全數 unknown)
-    let viewOf = (n) => { let v = env.viewOf(n, null); return v && isArray(v.children) ? { ...v, children: v.children.filter((c) => visible.has(c)) } : v }
+    let viewOf = (n) => { let v = copies.viewOf(n); return v && isArray(v.children) ? { ...v, children: v.children.filter((c) => visible.has(c)) } : v }
     for (let r = 1; r <= O.rounds; r++) {
         let vis = all.filter((n) => visible.has(n.id))
         let view = { round: r, nodes: vis.filter((n) => !alias.has(n.id)).map(viewOf), frontier: [] }
@@ -133,20 +172,23 @@ export let simulate = (policyFn, nodes, env, opt = {}) => {
         //  (否則策略經新區域額度「提前揭露」未來之發現;某次實測:32 個切分中 26 個之 bestS 來自此類載體, 如某載體 = 某節點(第 10 輪由展開發現)使切分 0 ~ 9 之 bestS 皆同值)
         //  origin.topic = 'carrier' 之節點(載體先存在、後被提出入樹)與規格不在樹上之載體照常提供
         if (ctx && isPlainObject(ctx.carriers)) {
-            ctx = { ...ctx, carriers: pickBy(ctx.carriers, (spec) => { let n = byHash.get(specHash(spec)); return !n || visible.has(n.id) || get(n, 'origin.topic') === 'carrier' }) }
+            ctx = { ...ctx, carriers: mapValues(pickBy(ctx.carriers, (spec) => { let n = byHash.get(specHash(spec)); return !n || visible.has(n.id) || get(n, 'origin.topic') === 'carrier' }), copies.specOf) }
         }
-        let plan
-        try { plan = policyFn(view, { arms: O.arms, novelty: O.novelty, global: O.global, workers: 8 }, ctx) }
+        let plan, hashes
+        try {
+            plan = policyFn(view, { arms: O.arms, novelty: O.novelty, global: O.global, workers: 8 }, ctx)
+            let bad = planErrorOf(plan)
+            if (bad) { throw new Error(bad) }
+            hashes = [...(plan.expand || []), ...(plan.novelty || []), ...(plan.global || [])].slice(0, O.arms).map((it) => it.specHash || specHash(it.spec))
+        }
         catch (e) { return { J: -Infinity, error: String(e && e.message || e), revealed: 0, unknown: 0, cost: 0, bestS: 0, targets, revealedIds: [], globalShort: O.rounds, structuralShort: O.rounds } }
         if (O.minGlobal > 0 && (plan.global || []).length < Math.min(O.minGlobal, O.arms)) { globalShort++ }
         if (isFunction(O.structural)) { let v = 1; try { v = Number(O.structural(plan, { view, round: r })) || 0 } catch (e) { v = 1 } if (v > 0) { structuralShort++ } }
         //④ 樹外臂之成本:'visibleMedian' ⇒ 本輪可見之已執行節點之成本中位(切分前之可見量)
         let unkCost = O.defaultReplays === 'visibleMedian' ? (medianOf(vis.map((n) => costOf(n)).filter((c) => isFinite(c) && c > 0)) ?? 24) : O.defaultReplays
         unkCosts.push(unkCost)
-        let items = [...(plan.expand || []), ...(plan.novelty || []), ...(plan.global || [])].slice(0, O.arms)
-        for (let it of items) {
+        for (let h of hashes) {
             used++
-            let h = it.specHash || specHash(it.spec)
             let n = byHash.get(h)
             if (n && !visible.has(n.id)) {
                 visible.add(n.id)
@@ -206,9 +248,10 @@ export let evaluatePolicy = (policyFn, nodes, env, opt = {}) => {
     //② 目標之階梯以視圖判(遮蔽後;如訓練期之搜尋階梯)
     let ladderOf = (n) => { let v = env.viewOf ? env.viewOf(n, null) : n; return get(v, 'score.ladder', 0) || 0 }
     let targetIds = nodes.filter((n) => n.status === 'executed' && n.score && ladderOf(n) >= O.targetLadder && !alias.has(n.id)).map((n) => n.id)
-    let inSample = simulate(policyFn, nodes, env, { ...O, aliasMap: alias, startRound: -1, targetIds })
+    let copies = makeCopies(env)
+    let inSample = simulateOn(policyFn, nodes, env, { ...O, aliasMap: alias, startRound: -1, targetIds }, copies)
     let cuts = rounds.slice(0, -1)
-    let timeSplits = cuts.map((r0) => ({ startRound: r0, ...simulate(policyFn, nodes, env, { ...O, aliasMap: alias, startRound: r0, targetIds }) }))
+    let timeSplits = cuts.map((r0) => ({ startRound: r0, ...simulateOn(policyFn, nodes, env, { ...O, aliasMap: alias, startRound: r0, targetIds }, copies) }))
     let heldOut = timeSplits.length ? mean(timeSplits.map((t) => t.J)) : inSample.J
     let found = sum(timeSplits.map((t) => size(filter(t.targets, (v) => v !== null))))
     let globalShort = (inSample.globalShort || 0) + sum(timeSplits.map((t) => t.globalShort || 0))

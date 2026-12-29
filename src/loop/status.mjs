@@ -45,7 +45,7 @@ export let makeStatus = (rsi) => async (opt = {}) => {
     let exec = idx.filter((r) => r.status === 'executed')
     let ladders = countBy(exec, (r) => r.ladder ?? 'na')
     let carriers = countBy(exec, (r) => r.carrier || 'na')
-    let top = orderBy(exec.filter((r) => isFinite(r.S)), ['ladder', 'S'], ['desc', 'desc']).slice(0, opt.top || 8)
+    let top = orderBy(exec.filter((r) => isFinite(r.S)), ['ladder', 'S'], ['desc', 'desc']).slice(0, opt.top ?? 8)
     let pol = await rsi.loadPolicy()
     let sums = loadSummaries(paths)
     let fr = store.listFrontier().filter((f) => f.status === 'proposed')

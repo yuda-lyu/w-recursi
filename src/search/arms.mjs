@@ -7,11 +7,13 @@ import isArray from 'lodash-es/isArray.js'
 import isBoolean from 'lodash-es/isBoolean.js'
 import isEqual from 'lodash-es/isEqual.js'
 import isFunction from 'lodash-es/isFunction.js'
+import isNil from 'lodash-es/isNil.js'
 import isPlainObject from 'lodash-es/isPlainObject.js'
 import isString from 'lodash-es/isString.js'
 import keyBy from 'lodash-es/keyBy.js'
 import keys from 'lodash-es/keys.js'
 import map from 'lodash-es/map.js'
+import maxBy from 'lodash-es/maxBy.js'
 import size from 'lodash-es/size.js'
 import some from 'lodash-es/some.js'
 import toPairs from 'lodash-es/toPairs.js'
@@ -22,6 +24,7 @@ import { specHash } from '../core/canonical.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import mdTable from 'wsemi/src/mdTable.mjs'
+import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import strOneline from 'wsemi/src/strOneline.mjs'
 import { readerOf } from '../core/optNum.mjs'
 
@@ -43,6 +46,8 @@ import { readerOf } from '../core/optNum.mjs'
 //  提供:validateCatalog、pick(選臂:封鎖 / 不可選 / 做完未附重啟理由 / 衝突 / 依賴缺 ⇒ 拒)、restrict(本輪只用所選臂之算子與載體)、compose(多臂依序施用產子規格)、
 //        coverage(樹上每臂之節點數 / 階 ≥ 1 / 階 ≥ 4;依 origin.arms 與 origin.operator, 另依規格特徵)、menu(每輪之選單 markdown, 供 agent 與派工說明)
 //  接線:index.createRsi(rsi.arms)、loop/explore(opt.useArms / opt.reopen ⇒ 計畫只含所選臂;計畫項與節點之 origin.arms)、loop/generation(請求文列待探索臂)、loop/status、cli(--use-arms / --reopen / --mode arms)
+//載體臂之 reason 之起首(策略 v0 與領域策略之新區域臂)
+const CARRIER_HEAD = '載體 '
 /**
  * 臂之狀態:done(做完)、partial(部分)、sparse(很少)、proposed(提案)、blocked(封鎖)
  *
@@ -176,7 +181,7 @@ export let unusedOf = (a) => {
         if (!isArray(g)) { continue }
         let u = _get(a, ['used', k], [])
         let rest = g.filter((v) => !some(u, (x) => isEqual(x, v)))
-        if (rest.length) { out[k] = rest }
+        if (rest.length) { setOwnKey(out, k, rest) } //鍵名外來:名為 __proto__ 者亦須為自有鍵
     }
     return out
 }
@@ -206,6 +211,8 @@ export let validateCatalog = (catalog, { operators = null, fragments = null, mod
     let unregistered = []
     let done = () => (soft ? { errors, warnings, unregistered: uniq(unregistered) } : { errors, warnings })
     if (catalog !== null && catalog !== undefined && !isArray(catalog) && !(isPlainObject(catalog) && isArray(catalog.arms))) { errors.push('arms.catalog 須為臂陣列或 { arms:[…], layers? }'); return done() }
+    //層表給了而非一般物件 ⇒ 拒(原當成沒有層表:各臂之 layer 不再核對而無訊息)
+    if (isPlainObject(catalog) && !isNil(catalog.layers) && !isPlainObject(catalog.layers)) { errors.push('catalog.layers 須為一般物件 { 層代號: 層名 }') }
     let arms = catalogArmsOf(catalog)
     let layers = catalogLayersOf(catalog)
     let ids = new Set()
@@ -367,10 +374,20 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
             if (clash) { rejected.push({ id, why: `與已選之臂 ${clash.id} 衝突` }); continue }
             ok.push(a)
         }
-        let okIds = new Set(ok.map((a) => a.id))
-        let missing = ok.filter((a) => (a.requires || []).some((r) => !okIds.has(r)))
-        for (let a of missing) { rejected.push({ id: a.id, why: `依賴之臂 ${(a.requires || []).filter((r) => !okIds.has(r)).join(', ')} 未同選` }) }
-        ok = ok.filter((a) => !missing.includes(a))
+        //依賴:反覆套用到不再變動(去掉一臂後, 依賴它的臂亦不成立)
+        for (;;) {
+            let okIds = new Set(ok.map((a) => a.id))
+            let lack = (a) => (a.requires || []).filter((r) => !okIds.has(r))
+            let missing = ok.filter((a) => lack(a).length)
+            if (!missing.length) { break }
+            for (let a of missing) { rejected.push({ id: a.id, why: `依賴之臂 ${lack(a).join(', ')} 未同選` }) }
+            ok = ok.filter((a) => !missing.includes(a))
+        }
+        //循環依賴(A 需 B 而 B 需 A;含需自己者)⇒ 環上之臂與依賴它們之臂全部不選:反覆取出「依賴皆已取出」之臂, 取不出者即是
+        let free = new Set()
+        for (let n = -1; n !== free.size;) { n = free.size; for (let a of ok) { if ((a.requires || []).every((r) => free.has(r))) { free.add(a.id) } } }
+        for (let a of ok) { if (!free.has(a.id)) { rejected.push({ id: a.id, why: `循環依賴:${(a.requires || []).filter((r) => !free.has(r)).join(', ')}` }) } }
+        ok = ok.filter((a) => free.has(a.id))
         return { ok, rejected }
     }
     let opsOf = (ids) => uniq(castArray(ids || []).flatMap((id) => opsOfArm(get(id))))
@@ -384,8 +401,18 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
             if (!only.length) { return [] }
             return (childrenOf(spec, { ...opt, ops: only }) || []).filter((k) => ops.has(k.op))
         }
-        //計畫項之載體名(策略 v0 與領域策略之新區域臂之 reason 形「載體 <名> 未入樹」「載體 <名>(附註) 未入樹」;origin.topic 'carrier')
-        let carrierNameOf = (it) => { if (_get(it, 'origin.topic', null) !== 'carrier') { return null } let m = /^載體 (\S+?)(?:\(|$| )/.exec(String(it.reason || '')); return m ? m[1] : null }
+        //計畫項之載體名(origin.topic 'carrier'):有 origin.carrier(策略 v0 起)即以之為準;無者自 reason 形「載體 <名> 未入樹」「載體 <名>(附註) 未入樹」比對目錄內之載體名
+        //  名可含空白或括號 ⇒ 不自文字切出, 而以目錄之名逐一比對(名之後須為空白、左括號或結尾);互為前綴者取最長
+        let carrierNames = uniq(arms.flatMap(carriersOfArm))
+        let carrierNameOf = (it) => {
+            if (_get(it, 'origin.topic', null) !== 'carrier') { return null }
+            let own = _get(it, 'origin.carrier', null)
+            if (isestr(own)) { return own }
+            let s = String(it.reason || '')
+            if (!s.startsWith(CARRIER_HEAD)) { return null }
+            s = s.slice(CARRIER_HEAD.length)
+            return maxBy(carrierNames.filter((x) => s.startsWith(x) && /^(?:$|[\s((])/.test(s.slice(x.length))), size) ?? null
+        }
         let allowItem = (it) => {
             if (it.kindOf === 'expand') { return !!it.op && ops.has(it.op) }
             let op = it.op || _get(it, 'origin.operator', null)

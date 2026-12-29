@@ -35,4 +35,4 @@
 ## 站點全集與判準之補充
 
 - **不守寫域守門之寫入(刻意)**:槽位與鎖之 owner 檔與 `.max`(跨 session 之協調狀態)、runner 與 worker 之 job 暫存(`paths.tmp`)、刪除他人之鎖與槽(REC-13)。
-- **刻意不套鎖之直寫**:`init()` 寫 `policies/v0.mjs` 與 `current.mjs`(缺檔時;不覆寫既有 `v0.mjs`)、心跳檔 `.alive.json`(單一寫者、寫入失敗不拋)、報告 `report.md`(輪夾為取號者獨有)。
+- **刻意不套鎖之直寫**:`init()` 寫 `policies/v0.mjs` 與 `current.mjs`(缺檔時;不覆寫既有 `v0.mjs`)、心跳檔 `.alive.json`(單一寫者、寫入失敗不拋)、報告 `report.md`(輪夾為取號者獨有)、runner 之認領歸屬空檔(`claims_<run>/<序>/out_w<i>.jsonl`;認領之 mkdir 已獨占,寫不進只使該件判不出歸屬,REC-12)。

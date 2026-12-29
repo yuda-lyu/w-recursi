@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import isstr from 'wsemi/src/isstr.mjs'
 import { readerOf, strictPathOr } from './optNum.mjs'
+import { assertWriteRoot } from './writeRoot.mjs'
 
 
 //輪夾之名(單一來源;2026-10-09 —— 輪序原以字典序排, r1000 起取錯末輪 / 摘要序亂;領域端以 `^r\d{3}$` 辨識 ⇒ r1000 起靜默漏輪)
@@ -68,7 +69,7 @@ export let listRoundDirs = (fd) => (fs.existsSync(fd) ? fs.readdirSync(fd).filte
 
 //狀態根目錄之落點(單一來源):root/tree, root/rounds, root/policies, root/tmp
 /**
- * 狀態根目錄之落點(單一來源):root/tree、root/rounds、root/policies、root/tmp;並附 ensure()(建夾)與 fdRound(輪號)
+ * 狀態根目錄之落點(單一來源):root/tree、root/rounds、root/policies、root/tmp;並附 ensure()(建缺少之夾;設有 RSI_WRITE_ROOT 而須新建之任一夾不在允許之根下 ⇒ 拋 ERSI_WRITE_ROOT 而不建任何夾)與 fdRound(輪號)
  *
  * @param {String} root 輸入狀態根目錄(非空且不含 NUL 之字串)
  * @param {Object} [opt={}] 輸入選項 { tmp:String(評估 job 暫存夾,null / 未給 ⇒ <root>/tmp;給了須為非空且不含 NUL 之字串) };null / 未給 = 未給,給了而非一般物件 ⇒ 拋錯
@@ -108,7 +109,13 @@ export let makePaths = (root, opt = {}) => {
         govExtensions: path.join(R, 'governance', 'extensions.json'),
         tmp: tmp === null ? path.join(R, 'tmp') : path.resolve(tmp), //評估 job 暫存(可另指, 如領域自訂之暫存夾)
     }
-    P.ensure = () => { for (let d of [P.tree, P.nodes, P.rounds, P.policies, P.candidates, P.tmp]) { fs.mkdirSync(d, { recursive: true }) } }
+    //寫域守門:須新建之夾先逐一判定, 任一不在允許之根下即拋錯而不建任何夾(RSI_WRITE_ROOT 未設 ⇒ 不檢);已存在者不建亦不判(唯讀用途照常)
+    let dirs = [P.tree, P.nodes, P.rounds, P.policies, P.candidates, P.tmp]
+    P.ensure = () => {
+        let miss = dirs.filter((d) => !fs.existsSync(d))
+        for (let d of miss) { assertWriteRoot(d, { what: '建立狀態根之資料夾' }) }
+        for (let d of miss) { fs.mkdirSync(d, { recursive: true }) }
+    }
     P.fdRound = (r) => path.join(P.rounds, roundNameOf(r))
     return P
 }

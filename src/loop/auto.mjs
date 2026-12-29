@@ -10,6 +10,7 @@ import { reportOf } from './report.mjs'
 import { lastDreamAt } from '../sim/dream.mjs'
 import { tryAcquireSlots, releaseSlots, slotsStatus } from '../core/slots.mjs'
 import { hookFailureOf } from '../core/hookResult.mjs'
+import { checkBools } from '../core/optNum.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
 
 
@@ -59,7 +60,7 @@ let deadlineSkipOf = (g, at) => ({ why: DEADLINE_WHY, detail: g.why || '截止�
  *
  * @param {Object} rsi 輸入實例
  * @returns {Function} 回傳 async (opt) => { ...explore 之結果, dream, dreamSkip, hook, policyDev, stagesSec, paused?(暫停時:{ at: 'nodes' | 'beforeDream', why, … }) };opt: explore 之 opt + { accept, noDream, deadlineAt, mayStart, shouldPause(stage)('nodes' | 'dream';真值 ⇒ 停在該安全點) }
- * @throws {Error} opt.deadlineAt 給了而非有效數字(數字或十進位數字字串)時於探索前拋出
+ * @throws {Error} 布林選項(dry、ackPending、resume、accept、noDream)給了而非布林、opt.deadlineAt 給了而非有效數字(數字或十進位數字字串)時於探索前拋出
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -84,6 +85,7 @@ let deadlineSkipOf = (g, at) => ({ why: DEADLINE_WHY, detail: g.why || '截止�
 export let makeAuto = (rsi) => async (opt = {}) => {
     let { paths, domain } = rsi
     let sec = (t) => round((Date.now() - t) / 1000, 1)
+    checkBools(opt, ['dry', 'ackPending', 'resume', 'accept', 'noDream']) //給了而非布林 ⇒ 探索之前拋錯
     let DL = deadlineGateOf(opt)
     let t0 = Date.now()
     let ex = await rsi.explore(opt)

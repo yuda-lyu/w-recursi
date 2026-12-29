@@ -19,7 +19,7 @@ import { writeFileAtomic } from './core/jsonl.mjs' //--mode arms --out 之整檔
 //  cfg.mjs 之 default 匯出 = createRsi 之設定物件 { root, domain, budget, claims, dream, policyDev, slots, runner, maintenance }
 //  mode:status | explore [--arms --novelty --workers --dry --by --use-arms --reopen] | dream [--accept --rounds] | auto [--arms --novelty --workers --dry --by --accept --no-dream --use-arms --reopen]
 //        | turning [--push] | reclaim [--stale-ms] | rescore | evidence --node <id> [--set k=v,…(cfg.evidenceKeys 有宣告時只收所列之鍵)| --mech|--usability|--btcOK true|false(別名)] --ref <..> [--note <..>] | invalidate --ids a,b --why <..> | init
-//        | arms [--out <檔>](2026-11-07 臂目錄:印可用臂選單含樹上覆蓋, 唯讀;--out 另寫檔;arms 與 proposals 之 --out 不得指向狀態根之 governance 夾 ⇒ exit 2, 2026-11-30)
+//        | arms [--out <檔>](2026-11-07 臂目錄:印可用臂選單含樹上覆蓋, 唯讀;--out 另寫檔, 屬寫入類而經 cfg.beforeWrite;arms 與 proposals 之 --out 不得指向狀態根之 governance 夾 ⇒ exit 2, 2026-11-30)
 //        | proposals [--out <檔>](2026-11-14 治理:印提案帳與收件匣, 唯讀)
 //        | decide --id <提案> --accept | --reject --why <理由> [--by <審定者>] [--arm-id <id> | --name <英數名>] [--layer <層>] [--title <名>] [--desc <說明>] [--selectable true|false] [--realize <kind:名,…>]
 //          (2026-11-14 治理:主控審定;通過之新臂須給 id(或 --name 由引擎配號)與 --realize;修訂以 --title / --desc / --selectable / --layer / --realize 給要改之欄;不合 ⇒ exit 2 且不寫任何檔)
@@ -37,7 +37,7 @@ let { values: V, mode: MODE } = parseCli(process.argv.slice(2), {
         arms: { type: 'int', min: 1, max: 64 }, novelty: { type: 'int', min: 0, max: 64 }, workers: { type: 'int', min: 1, max: 64 }, dry: { type: 'flag' }, by: { type: 'str' },
         accept: { type: 'flag' }, 'no-dream': { type: 'flag' }, rounds: { type: 'int', min: 1, max: 100 }, push: { type: 'flag' }, 'stale-ms': { type: 'int', min: 0 },
         node: { type: 'str' }, ref: { type: 'str' }, note: { type: 'str' },
-        set: { type: 'list', desc: '證據鍵值 k=v(逗號分隔多組;值 true / false / 數值 / 字串;cfg.evidenceKeys 有宣告時只收所列之鍵;2026-10-01)' },
+        set: { type: 'list', desc: '證據鍵值 k=v(逗號分隔多組;值 true / false / 數值 / 字串:整數寫法轉為數字後值不變者〔無前導零且在安全整數範圍〕與小數寫法為數值, 其餘〔如 0012、20 位整數〕照字串保留;cfg.evidenceKeys 有宣告時只收所列之鍵;2026-10-01)' },
         mech: { type: 'bool', desc: '(別名)= --set mech=…' }, usability: { type: 'bool', desc: '(別名)= --set usability=…' }, btcOK: { type: 'bool', desc: '(別名)= --set btcOK=…' },
         ids: { type: 'list' }, why: { type: 'str' },
         'use-arms': { type: 'list', desc: '只用所選臂(cfg.arms.catalog 之 id;done 之臂須 --reopen;blocked / 不可選者拒)' }, reopen: { type: 'str', desc: '選 done 之臂之重啟理由' },
@@ -60,10 +60,11 @@ if (!fsIsFile(path.resolve(V.config), { followLink: true })) {
     die('--config 之檔不存在')
 }
 const { createRsi } = await import('./index.mjs')
+const { checkExploreStart } = await import('./loop/explore.mjs')
 let cfg = (await import(pathToFileURL(path.resolve(V.config)).href)).default
 //寫入類模式之前置守門(可選;設定物件之 beforeWrite(what), 如領域之維護旗標 —— 2026-09-26:原經本 CLI 可繞過領域之停工機制);乾跑 / 唯讀不經此
 //  做夢(無 --accept)不經此守門, 但於維護中(cfg.maintenance)不寫 scores.jsonl(2026-09-29)
-const WRITES = { init: true, rescore: true, explore: !V.dry, dream: !!V.accept, auto: !V.dry, turning: !!V.push, reclaim: true, evidence: true, invalidate: true, arms: false, proposals: !!V.out, decide: true }
+const WRITES = { init: true, rescore: true, explore: !V.dry, dream: !!V.accept, auto: !V.dry, turning: !!V.push, reclaim: true, evidence: true, invalidate: true, arms: !!V.out, proposals: !!V.out, decide: true }
 if (WRITES[MODE] && isFunction(cfg.beforeWrite)) { cfg.beforeWrite(`w-recursi cli --mode ${MODE}`) }
 let rsi = createRsi(cfg)
 //寫入使用者所給路徑之模式(--out:arms、proposals):不得指向狀態根之 governance 夾(提案帳正本與擴充檔由治理於鎖內寫;proposals 2026-11-14、arms 2026-11-30):字面路徑與實體位置(wsemi isPathInside 之 real:跟進 junction / 符號連結、dev / ino 身分比對)皆比對
@@ -92,13 +93,13 @@ if (outFp) {
     if (hit) { die('--out 不得指向狀態根之 governance 夾(提案帳正本與擴充檔由治理寫入)') }
 }
 //治理之 proposals(唯讀)/ decide(只寫治理檔)不初始化狀態根(2026-11-14:全新之狀態根不因查詢或被拒之審定而建夾)
-//  evidence 於其參數檢查通過後才初始化(被拒 = 未執行任何動作)
-if (!['proposals', 'decide', 'evidence'].includes(MODE)) {
+//  evidence 於其參數檢查通過後才初始化(被拒 = 未執行任何動作);explore 與 auto 於選臂與治理之檢查通過後才初始化, 乾跑則不初始化(不建任何夾或檔)
+if (!['proposals', 'decide', 'evidence', 'explore', 'auto'].includes(MODE)) {
     rsi.init()
 }
 let bud = { arms: V.arms ?? rsi.budget.arms, novelty: V.novelty ?? rsi.budget.novelty, workers: V.workers ?? rsi.budget.workers, dry: V.dry, by: V.by || `pid${process.pid}`, ...(V['use-arms'] ? { useArms: V['use-arms'], reopen: V.reopen || null } : {}), ...(V['ack-pending'] ? { ackPending: true } : {}) }
 //選臂被拒(explore 於取輪號前拋 RSI_ARMS_REJECTED)、治理待審(RSI_GOVERNANCE_PENDING;2026-11-14)⇒ exit 2(未執行任何動作);其餘錯誤照拋
-let armsGuard = async (fn) => { try { return await fn() } catch (e) { if (e && (e.code === 'RSI_ARMS_REJECTED' || e.code === 'RSI_GOVERNANCE_PENDING')) { die(e.message) } throw e } }
+let armsGuard = async (fn) => { try { checkExploreStart(rsi, bud); if (!V.dry) { rsi.init() } return await fn() } catch (e) { if (e && (e.code === 'RSI_ARMS_REJECTED' || e.code === 'RSI_GOVERNANCE_PENDING')) { die(e.message) } throw e } }
 let printPlan = (ex) => {
     console.log(`第 ${ex.round} 輪${ex.dry ? '(乾跑)' : ''}:計畫 ${ex.items.length} 臂(拒 ${ex.rejected.length};他 session 已認領 ${ex.skipped.length})${size(ex.useArms) ? `;臂限制 ${ex.useArms.join(', ')}` : ''}`)
     for (let it of ex.items) { console.log(`  ${it.id} [${it.op || 'novelty'}] ${rsi.domain.summarize(it.spec)}  ← ${it.reason || ''}`) }
@@ -203,7 +204,9 @@ else if (MODE === 'evidence') {
         if (m[1] === '__proto__') { die(`${ord}之鍵不可為 __proto__`) }
         if (Object.hasOwn(set, m[1])) { die(`${ord}之證據鍵重複給定(--set 與別名旗標擇一)`) }
         let raw = m[2]
-        set[m[1]] = raw === 'true' ? true : raw === 'false' ? false : /^-?\d+(?:\.\d+)?$/.test(raw) ? Number(raw) : raw
+        //整數寫法只在轉為數字後值不變時才轉:有前導零(編號)或超出安全整數範圍者轉換即改變其值 ⇒ 保留字串
+        let isNum = /^-?\d+\.\d+$/.test(raw) || (/^-?\d+$/.test(raw) && String(Number(raw)) === raw && Number.isSafeInteger(Number(raw)))
+        set[m[1]] = raw === 'true' ? true : raw === 'false' ? false : isNum ? Number(raw) : raw
     }
     let declared = isArray(cfg.evidenceKeys) ? cfg.evidenceKeys : null
     if (declared && keys(set).some((k) => !declared.includes(k))) { die(`有證據鍵未於 cfg.evidenceKeys 宣告(已宣告:${declared.join(', ') || '無'})`) }

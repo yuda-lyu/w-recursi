@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { registerHooks } from 'module'
 import { pathToFileURL } from 'url'
 import get from 'lodash-es/get.js'
 import isFunction from 'lodash-es/isFunction.js'
@@ -11,9 +12,10 @@ import strOneline from 'wsemi/src/strOneline.mjs'
 import { withLock } from '../core/lock.mjs'
 import { appendJsonlNamed, appendLineNamed, readJsonl, writeFileAtomic } from '../core/jsonl.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
-import { nowIso } from '../core/canonical.mjs'
+import { nowIso, sha, canonicalJson } from '../core/canonical.mjs'
+import { checkBools } from '../core/optNum.mjs'
 import { checkPolicySource } from '../tree/view.mjs'
-import { evaluatePolicy, accept, aliasMapOfNodes, cleanSimOpt } from './replay.mjs'
+import { evaluatePolicy, accept, aliasMapOfNodes, cleanSimOpt, scoreErrorOf } from './replay.mjs'
 
 
 //做夢:對當前策略與 policies/candidates/*.mjs 逐一在樹上重放打分, 寫 policies/scores.jsonl(**不是唯讀**:每次追加各策略一列;維護中不寫, 見下)
@@ -77,11 +79,44 @@ export let policySourcesOf = (fp, { maxFiles = 16 } = {}) => {
     return { files, missing, truncated: false }
 }
 
+//策略模組之網址(2026-12-29):各檔之網址參數 = 該檔與其相對匯入閉包之內容雜湊 ⇒ 內容不變者沿用同一模組(頂層只執行一次, 重複載入不累積), 本檔或其相對匯入之檔改版者得新模組
+//  原以時戳加亂碼為參數:每次載入皆留下一份無法回收之模組, 而相對匯入之目標不帶參數 ⇒ 改版後仍沿用舊模組(靜態檢查讀的卻是新原文)
+//  相對匯入之網址由 Node 之 module.registerHooks 於解析時補上參數;只動本檔所登記之策略模組, 其餘匯入照原樣
+//  所執行之原始碼即靜態檢查所讀者(檢查之後、匯入之前檔案被改寫, 不致執行未受檢之內容)
+let policyMods = new Map() //網址(帶參數)→ { src, to: Map(相對匯入目標之網址〔未帶參數〕→ 帶參數之網址) }
+let policyFails = new Map() //本檔之網址 → 匯入失敗次數(Node 對失敗之模組亦快取 ⇒ 換參數才會重試)
+let hooked = false
+let hookPolicyMods = () => {
+    if (hooked) { return }
+    hooked = true
+    registerHooks({
+        resolve: (spec, ctx, next) => {
+            let r = next(spec, ctx)
+            let m = ctx.parentURL ? policyMods.get(ctx.parentURL) : null
+            let url = m ? m.to.get(r.url) : null
+            return url ? { ...r, url } : r
+        },
+        load: (url, ctx, next) => {
+            let m = policyMods.get(url)
+            return m && new URL(url).pathname.endsWith('.mjs') ? { format: 'module', source: m.src, shortCircuit: true } : next(url, ctx)
+        },
+    })
+}
+//閉包各檔([{ fp, src }])登記為策略模組 ⇒ 回第一檔(本檔)之網址
+let urlOfPolicy = (files) => {
+    let rows = new Map(files.map(({ fp, src }) => [fp, { src, rels: relativeImportsOf(src).map((x) => path.resolve(path.dirname(fp), x)), base: pathToFileURL(fs.realpathSync(fp)).href }]))
+    let closureOf = (fp) => { let seen = new Set([fp]); for (let f of seen) { for (let r of rows.get(f).rels) { seen.add(r) } } return [...seen].sort() }
+    let hashOf = new Map([...rows.keys()].map((fp) => [fp, sha(canonicalJson(closureOf(fp).map((f) => [f, rows.get(f).src])))]))
+    let n = policyFails.get(`${rows.get(files[0].fp).base}?rsi=${hashOf.get(files[0].fp)}`) || 0
+    let urlOf = (fp) => `${rows.get(fp).base}?rsi=${hashOf.get(fp)}${n ? `-${n}` : ''}`
+    for (let [fp, x] of rows) { policyMods.set(urlOf(fp), { src: x.src, to: new Map(x.rels.map((r) => [rows.get(r).base, urlOf(r)])) }) }
+    return urlOf(files[0].fp)
+}
+
 //載入策略檔:靜態檢查(套件預設 + 領域 forbidden)通過才 import;回 { fp, src(本檔原文), fn, meta, checked:[受檢之檔] } 或 { fp, error }
 //  2026-09-29:靜態檢查之範圍 = 本檔 + 其相對匯入閉包(轉匯出目標如 current.mjs → ./v2.mjs 同受檢);目標不存在 / 閉包過大 ⇒ 錯誤(不載入)
-//  已知限制:同一程序內, 轉匯出目標之模組仍依 Node 之模組快取(本檔 import 帶亂碼參數, 其相對匯入不帶)⇒ 長程序中「同檔改版」之目標會沿用舊模組(靜態檢查讀的是新原文)
 /**
- * 載入策略檔:靜態檢查(套件預設 + 領域 forbidden;範圍 = 本檔 + 其相對匯入閉包)通過才 import(帶亂碼參數避開模組快取)
+ * 載入策略檔:靜態檢查(套件預設 + 領域 forbidden;範圍 = 本檔 + 其相對匯入閉包)通過才 import。同一程序內,本檔與其相對匯入閉包之內容皆不變者沿用同一模組(回同一函數,頂層初始化只執行一次);任一檔之內容改變者得新模組;匯入失敗者下次重試
  *
  * @param {String} fp 輸入策略檔路徑
  * @param {Array} [forbidden=[]] 輸入領域追加之禁用式
@@ -109,15 +144,23 @@ export let loadPolicyFile = async (fp, forbidden = []) => {
     if (clo.missing.length) { return { fp, error: `相對匯入之目標不存在:${clo.missing.map((x) => path.relative(path.dirname(path.resolve(fp)), x) || x).join(', ')}` } }
     if (clo.truncated) { return { fp, error: `相對匯入閉包超過 ${clo.files.length} 檔(策略檔應自含)` } }
     let main = path.resolve(fp)
+    //本檔之原文以 src 為準(與回傳者同一次讀取):受檢者、雜湊與所執行者皆為此內容
+    let files = clo.files.map((f) => (f.fp === main ? { fp: f.fp, src } : f))
     let bad = []
-    for (let f of clo.files) { for (let re of checkPolicySource(f.fp === main ? src : f.src, forbidden)) { bad.push(f.fp === main ? re : `${re}(${path.basename(f.fp)})`) } }
+    for (let f of files) { for (let re of checkPolicySource(f.src, forbidden)) { bad.push(f.fp === main ? re : `${re}(${path.basename(f.fp)})`) } }
     if (bad.length) { return { fp, error: `靜態檢查不過:${bad.join(' ')}` } }
+    hookPolicyMods()
+    let url = urlOfPolicy(files)
     try {
-        let mod = await import(pathToFileURL(fp).href + `?t=${Date.now()}_${Math.random().toString(36).slice(2)}`)
+        let mod = await import(url)
         if (!isFunction(mod.default)) { return { fp, error: '未匯出 default 函式' } }
         return { fp, src, fn: mod.default, meta: mod.meta || { name: path.basename(fp, '.mjs') }, checked: clo.files.map((f) => f.fp) }
     }
-    catch (e) { return { fp, error: `載入失敗:${e.message}` } }
+    catch (e) {
+        let k = url.replace(/-\d+$/, '')
+        policyFails.set(k, (policyFails.get(k) || 0) + 1)
+        return { fp, error: `載入失敗:${e.message}` }
+    }
 }
 
 //上次做夢之時刻(scores.jsonl 末列之 at;無 ⇒ null);中間壞列略過(唯讀之消費端;2026-09-29 之 skipBad)
@@ -156,11 +199,11 @@ export let maintenanceOf = (cfg) => {
 }
 
 /**
- * 做夢工廠(createRsi 以之組 rsi.dream):對當前策略與 policies/candidates/*.mjs 逐一在樹上重放打分,追加寫 policies/scores.jsonl(維護中不寫);opt.accept 時為單一寫者(policies 鎖內確認 current.mjs 未被他 session 改寫才升版,存 v{n}.mjs、改 current.mjs、記 changelog、清策略開發請求標記);飽和(空間用盡或全部候選與當前相差 < 1%)⇒ 不升版
+ * 做夢工廠(createRsi 以之組 rsi.dream):對當前策略與 policies/candidates/*.mjs 逐一在樹上重放打分,追加寫 policies/scores.jsonl(維護中不寫);opt.accept 時為單一寫者(policies 鎖內確認 current.mjs 未被他 session 改寫才升版,存 v{n}.mjs、改 current.mjs、記 changelog、清策略開發請求標記);飽和(全部策略於各時間切分皆提不出樹外之臂〔沒有候選時只看當前策略〕,或有候選而全部與當前相差 < 1%)⇒ 不升版。策略拋錯或回傳非計畫物件 ⇒ 該列另帶 error(scores.jsonl 之 error 欄記其原因)、不參與升版,其餘策略照評
  *
  * @param {Object} rsi 輸入實例
- * @returns {Function} 回傳 async (opt) => { nodes, rows, decision, saturated, scoresSkipped };opt: { accept, currentOnly(只打當前策略), rounds, arms, novelty, global, minGlobal, lambda, mu, defaultReplays, targetLadder, structural, nodes }
- * @throws {Error} current.mjs 載入失敗(缺檔、靜態檢查不過等)時拋出;policies/scores.jsonl 或 policies/changelog.md 寫不進時拋出「<檔> 寫不進(<錯誤碼>)」並帶 code(後者另註明新版策略與 current.mjs 已生效)
+ * @returns {Function} 回傳 async (opt) => { nodes, rows, decision, saturated, scoresSkipped };opt: { accept, currentOnly(只打當前策略)(兩者給了須為布林), rounds, arms, novelty, global, minGlobal, lambda, mu, defaultReplays, targetLadder, structural, nodes }
+ * @throws {Error} accept 或 currentOnly 給了而非布林時於任何寫入之前拋出;current.mjs 載入失敗(缺檔、靜態檢查不過等)時拋出;policies/scores.jsonl 或 policies/changelog.md 寫不進時拋出「<檔> 寫不進(<錯誤碼>)」並帶 code(後者另註明新版策略與 current.mjs 已生效)
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -186,6 +229,7 @@ export let maintenanceOf = (cfg) => {
  */
 export let makeDream = (rsi) => async (opt = {}) => {
     let { paths, store, view, domain } = rsi
+    checkBools(opt, ['accept', 'currentOnly']) //給了而非布林 ⇒ 拋錯, 先於任何寫入(accept 決定是否升版)
     paths.ensure()
     //2026-09-27:cfg.dream 之 defaultReplays / minGlobal / targetLadder / lambda / mu 亦為重放選項(呼叫端 opt 優先)
     //2026-10-02:cfg.dream.structural(plan, { view, round }) → 違規數(結構保底;replay.mjs ⑥)亦傳入重放
@@ -200,15 +244,17 @@ export let makeDream = (rsi) => async (opt = {}) => {
     let mt = maintenanceOf(rsi.cfg)
     let cur = await loadPolicyFile(paths.current, forbidden)
     if (cur.error) { throw new Error(`current.mjs ${cur.error}`) }
+    //策略拋錯或回傳非計畫物件(任一重放)⇒ 該列另帶 error;分數照留(J 為 -Infinity), 不使做夢失敗
+    let scoredOf = (score) => { let error = scoreErrorOf(score); return { score, ...(error ? { error } : {}) } }
     let curScore = evaluatePolicy(cur.fn, nodes, env, evalOpt)
-    let rows = [{ name: `current(${cur.meta.name})`, fp: cur.fp, meta: cur.meta, score: curScore, isCurrent: true }]
+    let rows = [{ name: `current(${cur.meta.name})`, fp: cur.fp, meta: cur.meta, ...scoredOf(curScore), isCurrent: true }]
     //opt.currentOnly(2026-10-07):只打當前策略 —— 候選之接受只由 --accept 判, 輪內重打候選只耗時;
     //  原於打完當前後才列舉候選 ⇒ 他方策略開發代理於做夢中寫入之候選亦被重打(某輪因此逾背景 2 小時存活上限而被停, 無 DONE.json)
     let cands = opt.currentOnly ? [] : (fs.existsSync(paths.candidates) ? fs.readdirSync(paths.candidates).filter((f) => f.endsWith('.mjs')).sort() : [])
     for (let f of cands) {
         let c = await loadPolicyFile(path.join(paths.candidates, f), forbidden)
         if (c.error) { rows.push({ name: f, fp: c.fp, error: c.error }); continue }
-        rows.push({ name: f, fp: c.fp, meta: c.meta, score: evaluatePolicy(c.fn, nodes, env, evalOpt) })
+        rows.push({ name: f, fp: c.fp, meta: c.meta, ...scoredOf(evaluatePolicy(c.fn, nodes, env, evalOpt)) })
     }
     let stamp = nowIso()
     let scoresSkipped = null
@@ -222,17 +268,19 @@ export let makeDream = (rsi) => async (opt = {}) => {
             appendJsonlNamed(paths.scores, { at: stamp, nNodes: nodes.length, name: r.name, error: r.error || null, inSample: r.score ? r.score.inSample.J : null, heldOut: r.score ? r.score.heldOutMean : null, targetsFound: r.score ? r.score.targetsFound : null, nTargets: r.score ? r.score.nTargets : null, nCuts: r.score ? r.score.nCuts : null, bestS: r.score ? r.score.inSample.bestS : null, qd: r.score ? r.score.inSample.qd : null, nCells: r.score ? r.score.inSample.nCells : null, revealed: r.score ? r.score.inSample.revealed : null, unknown: r.score ? r.score.inSample.unknown : null, globalShort: r.score ? r.score.globalShort : null, structuralShort: r.score && r.score.structural ? r.score.structuralShort : null, sim: { v: 2, targetLadder: simOpt.targetLadder, defaultReplays: simOpt.defaultReplays, minGlobal: simOpt.minGlobal || 0, structural: isFunction(simOpt.structural) } })
         }
     }
-    //飽和判定(裁示分流:飽和 ⇒ 不升版、轉生成):空間用盡 —— 全部策略(當前 + 候選)於全部時間切分皆提不出樹外之臂(unknown = 0), 或全部候選之留出分數與當前相差 < 1%
-    let scored = rows.filter((r) => r.score)
-    let saturated = scored.length > 1 && (scored.every((r) => r.score.timeSplits.length > 0 && r.score.timeSplits.every((t) => t.unknown === 0))
-        || scored.every((r) => Math.abs(r.score.heldOutMean - curScore.heldOutMean) <= Math.max(0.01 * Math.abs(curScore.heldOutMean), 1e-9)))
+    //飽和判定(裁示分流:飽和 ⇒ 不升版、轉生成;評分失敗者不計):
+    //  ①空間用盡 —— 全部策略(當前 + 候選)於全部時間切分皆提不出樹外之臂(unknown = 0);沒有候選時由當前策略即可判
+    //  ②全部候選之留出分數與當前相差 < 1%(至少一個候選;當前策略評分失敗者無從比較)
+    let scored = rows.filter((r) => r.score && !r.error)
+    let saturated = (scored.length > 0 && scored.every((r) => r.score.timeSplits.length > 0 && r.score.timeSplits.every((t) => t.unknown === 0)))
+        || (scored.length > 1 && !rows[0].error && scored.every((r) => Math.abs(r.score.heldOutMean - curScore.heldOutMean) <= Math.max(0.01 * Math.abs(curScore.heldOutMean), 1e-9)))
     let decision = null
     if (opt.accept && mt) { decision = { ok: false, why: `維護中不升版(${mt})`, saturated } }
     else if (opt.accept) {
         //探索保底(replay.mjs ⑤;2026-09-27):globalShort > 0 之候選不參與升版比較
-        let floorOk = rows.filter((r) => !r.isCurrent && r.score && !(r.score.globalShort > 0) && !(r.score.structuralShort > 0)) //2026-10-02:結構保底(replay.mjs ⑥)
+        let floorOk = rows.filter((r) => !r.isCurrent && r.score && !r.error && !(r.score.globalShort > 0) && !(r.score.structuralShort > 0)) //2026-10-02:結構保底(replay.mjs ⑥)
         let best = maxBy(floorOk, (r) => r.score.heldOutMean)
-        if (!best) { decision = { ok: false, why: rows.some((r) => !r.isCurrent && r.score) ? `無滿足探索保底(每重放輪全域臂 ≥ ${simOpt.minGlobal})與結構保底(dream.structural)之候選` : '無可評分之候選', saturated } }
+        if (!best) { decision = { ok: false, why: rows.some((r) => !r.isCurrent && r.score && !r.error) ? `無滿足探索保底(每重放輪全域臂 ≥ ${simOpt.minGlobal})與結構保底(dream.structural)之候選` : '無可評分之候選', saturated } }
         else if (saturated) { decision = { candidate: best.name, current: cur.meta.name, ok: false, saturated: true, why: `飽和:可揭露集用盡或全部候選留出分數與當前相差 < 1%(${best.score.heldOutMean} vs ${curScore.heldOutMean})⇒ 不升版, 轉生成(GENERATION_REQUEST)` } }
         else {
             let margin = get(rsi.cfg, 'dream.margin', 0.05), floor = get(rsi.cfg, 'dream.floor', 0.9)

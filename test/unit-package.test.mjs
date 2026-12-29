@@ -146,7 +146,7 @@ describe('unit-package', function() {
     })
 
     describe('② 依賴對帳與按需引入', () => {
-        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 chkFsResult、delay、execProcessList、fsAppendLine、fsDeleteFolderSafe、fsIsFile、fsIsSameFile、fsReadJson、genID、getOptReader、getTrace、isestr、iseint、isfun、isPathInside、isFileName、isPidAlive、isenum、isPlainObj、isstr、mdGetSections、mdQuote、mdTable、strOneline);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
+        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 chkFsResult、cloneData、delay、execProcessList、fsAppendLine、fsDeleteFolderSafe、fsIsFile、fsIsSameFile、fsReadJson、genID、getOptReader、getTrace、isbol、isestr、iseint、isfun、isPathInside、isFileName、isPidAlive、isenum、isPlainObj、isstr、mdGetSections、mdQuote、mdTable、setOwnKey、strOneline、timeTZ2ms);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
             let bare = bareOf(srcFiles())
             let pkgs = new Set([...bare.keys()].filter((s) => !isBuiltin(s)).map(pkgNameOf))
             //2026-11-14:wsemi 只用觀察回調之單一實作 wsemi/src/getTrace.mjs(計時器相關函數之制式;core/jsonl 之 writeFileAtomic)
@@ -162,7 +162,8 @@ describe('unit-package', function() {
             //2026-12-24:進入點判定用 fsIsSameFile(比對實際檔案,經目錄連結執行亦成立),--args-file 用 fsReadJson(去 BOM、錯誤為固定訊息);
             //  cli 之 --config 之檔是否存在用 fsIsFile(followLink)
             //2026-12-25:Markdown 之單行值、表格、引用區塊、切章用 strOneline、mdTable、mdQuote、mdGetSections(不自寫);附加一列用 fsAppendLine 與 chkFsResult(失敗之訊息固定而不含路徑)
-            let WSEMI = ['chkFsResult', 'delay', 'execProcessList', 'fsAppendLine', 'fsDeleteFolderSafe', 'fsIsFile', 'fsIsSameFile', 'fsReadJson', 'genID', 'getOptReader', 'getTrace', 'iseint', 'isenum', 'isestr', 'isFileName', 'isfun', 'isPathInside', 'isPidAlive', 'isPlainObj', 'isstr', 'mdGetSections', 'mdQuote', 'mdTable', 'strOneline']
+            //2026-12-29:策略所見之視圖與規格之副本用 cloneData;布林選項之判定用 isbol;以外來鍵名寫入一般物件用 setOwnKey;帶時區時刻轉毫秒用 timeTZ2ms(皆不自寫)
+            let WSEMI = ['chkFsResult', 'cloneData', 'delay', 'execProcessList', 'fsAppendLine', 'fsDeleteFolderSafe', 'fsIsFile', 'fsIsSameFile', 'fsReadJson', 'genID', 'getOptReader', 'getTrace', 'isbol', 'iseint', 'isenum', 'isestr', 'isFileName', 'isfun', 'isPathInside', 'isPidAlive', 'isPlainObj', 'isstr', 'mdGetSections', 'mdQuote', 'mdTable', 'setOwnKey', 'strOneline', 'timeTZ2ms']
             assert.deepStrictEqual([...pkgs].sort(), ['lodash-es', 'wsemi'], `src/ 只應引用 lodash-es 與 wsemi(${WSEMI.join('、')})`)
             assert.deepStrictEqual([...bare.keys()].filter((s) => pkgNameOf(s) === 'wsemi').sort(), WSEMI.map((f) => `wsemi/src/${f}.mjs`).sort(), `wsemi 只引用 ${WSEMI.join('、')}`)
             for (let f of WSEMI) { assert.doesNotThrow(() => import.meta.resolve(`wsemi/src/${f}.mjs`), f) }

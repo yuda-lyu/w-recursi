@@ -17,7 +17,7 @@ describe('search/turning + loop/generation:轉折點提取與欠額觸發生成'
     it('specDiff / applyDiff:葉層差異與套用(含巢狀、刪除)', () => {
         let a = { kind: 'point', x: 1, y: 2, o: { t: 0.25, g: 9 } }, b = { kind: 'point', x: 3, y: 2, o: { t: 0.25 } }
         let d = specDiff(a, b)
-        assert.deepEqual(_.sortBy(d, 'path'), [{ path: 'o.g', from: 9, to: undefined }, { path: 'x', from: 1, to: 3 }])
+        assert.deepEqual(_.sortBy(d, 'path'), [{ path: 'o.g', segs: ['o', 'g'], from: 9, to: undefined }, { path: 'x', segs: ['x'], from: 1, to: 3 }])
         assert.deepEqual(applyDiff(a, d), b)
     })
     it('① 搬移:某算子在父上有效 ⇒ 對其他高分父施同一算子同一參數', () => {

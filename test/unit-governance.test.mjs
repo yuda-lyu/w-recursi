@@ -65,6 +65,8 @@ describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之�
         let snap = JSON.stringify(CATALOG)
         assert.strictEqual(applyArmExtensions(CATALOG, null), CATALOG)
         assert.strictEqual(applyArmExtensions(CATALOG, { layers: [], arms: [] }), CATALOG)
+        //目錄頂層之其他鍵原樣保留
+        assert.equal(applyArmExtensions({ ...CATALOG, note: 'n1' }, { arms: [{ op: 'revise', id: 'px', patch: { title: 't' } }] }).note, 'n1')
         let out = applyArmExtensions(CATALOG, {
             layers: [{ id: 'K', title: '資訊源層' }],
             arms: [
@@ -433,9 +435,13 @@ describe('search/governance:提案帳、審定、臂目錄之擴充、起跑之�
         //外審 terra #2:B 組裝於 A 之審定前 ⇒ B 之 explore 起跑時比對擴充檔而重載, 不以過期之目錄選臂
         let A = fresh('gv12')
         let B = createRsi({ root: A.paths.root, domain: makeDomain(), budget: { arms: 4, novelty: 2, workers: 2 }, arms: { catalog: CATALOG } })
+        let D = createRsi({ root: A.paths.root, domain: makeDomain(), budget: { arms: 4, novelty: 2, workers: 2 }, arms: { catalog: CATALOG } })
         A.governance.propose({ round: 0, from: 'dream', items: [{ kind: 'retire', arm: 'px', mechanism: '停用' }] })
         A.governance.decide('P001', { accept: true, why: '停用' })
         assert.equal(B.arms.get('px').status, 'partial', '前提:B 之目錄為審定前')
+        //乾跑不取輪號 ⇒ 沒有取號前之再比對, 只靠起跑時之比對
+        assert.equal(D.arms.get('px').status, 'partial', '前提:D 之目錄為審定前')
+        await assert.rejects(() => D.explore({ dry: true, useArms: ['px'] }), { code: 'RSI_ARMS_REJECTED' })
         let err = null
         try { await B.explore({ useArms: ['px'] }) } catch (e) { err = e }
         assert.ok(err && err.code === 'RSI_ARMS_REJECTED' && B.arms.get('px').status === 'blocked', String(err))

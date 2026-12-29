@@ -4,13 +4,17 @@ import { fileURLToPath } from 'url'
 import get from 'lodash-es/get.js'
 import isArray from 'lodash-es/isArray.js'
 import isFunction from 'lodash-es/isFunction.js'
+import isNil from 'lodash-es/isNil.js'
 import isPlainObject from 'lodash-es/isPlainObject.js'
 import isString from 'lodash-es/isString.js'
+import isUndefined from 'lodash-es/isUndefined.js'
 import keys from 'lodash-es/keys.js'
 import omit from 'lodash-es/omit.js'
+import omitBy from 'lodash-es/omitBy.js'
 import pickBy from 'lodash-es/pickBy.js'
 import size from 'lodash-es/size.js'
 import toPairs from 'lodash-es/toPairs.js'
+import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import { makePaths, ROUND_NAME_SRC, isRoundDir, roundNumOf, roundNameOf, listRoundDirs } from './core/paths.mjs'
 import { specHash, nodeIdOf, canonicalJson, sha, nowIso } from './core/canonical.mjs'
 import { withLock } from './core/lock.mjs'
@@ -191,7 +195,7 @@ export let checkCfg = (cfg = {}) => {
  */
 export let createRsi = (cfg = {}) => {
     if (!cfg.root) { throw new Error('createRsi: 缺 root(狀態根目錄)') }
-    let chk = checkDomain(cfg.domain || {})
+    let chk = checkDomain(cfg.domain ?? {})
     if (chk.errors.length) { throw new Error(`createRsi: 領域介面不符:\n  ${chk.errors.join('\n  ')}`) }
     if (chk.unknown.length) {
         let msg = `createRsi: domain 有未知鍵 ${chk.unknown.join(', ')}(套件不讀;若為拼錯, 該鉤子不會生效;已知鍵見 w-recursi/src/core/domainContract.mjs)`
@@ -328,7 +332,14 @@ export let createRsi = (cfg = {}) => {
         }
         return rsi
     }
-    rsi.loadPolicy = async () => { let p = await loadPolicyFile(paths.current, domain.forbidden || []); if (p.error) { throw new Error(`current.mjs ${p.error}`) } return p }
+    //orStart(乾跑用;不寫任何檔):current.mjs 不存在 ⇒ 用 init 將指向之起始策略(policies/v0.mjs, 亦無則為套件之 policyV0)
+    rsi.loadPolicy = async ({ orStart = false } = {}) => {
+        let fp = paths.current
+        if (orStart && !fs.existsSync(fp)) { fp = [path.join(paths.policies, 'v0.mjs'), path.join(FD_SRC, 'search', 'policyV0.mjs')].find((x) => fs.existsSync(x)) || fp }
+        let p = await loadPolicyFile(fp, domain.forbidden || [])
+        if (p.error) { throw new Error(`${path.basename(fp)} ${p.error}`) }
+        return p
+    }
     rsi.runnerOpt = () => {
         let ev = domain.evaluator || {}
         let cfgRunner = get(cfg, 'runner', null)
@@ -358,7 +369,7 @@ export let createRsi = (cfg = {}) => {
     rsi.turning = (opt = {}) => {
         let nodesAll = view.policyView()
         let occupied = new Set(nodesAll.filter((n) => OCCUPIED.has(n.status)).map((n) => specHash(n.spec)))
-        let t = extractTurning(nodesAll, { registry, validateSpec: domain.validateSpec, occupied, excludeParent: domain.excludeParent, isAnchor: domain.isAnchor, transferBlock: domain.transferBlock, parentOk: domain.turningParentOk || null, normSpec: domain.normSpec || null, proposalBlock: domain.proposalBlock || null, ...(cfg.turning || {}), ...opt })
+        let t = extractTurning(nodesAll, { registry, validateSpec: domain.validateSpec, occupied, excludeParent: domain.excludeParent, isAnchor: domain.isAnchor, transferBlock: domain.transferBlock, parentOk: domain.turningParentOk || null, normSpec: domain.normSpec || null, proposalBlock: domain.proposalBlock || null, ...omitBy(cfg.turning, isUndefined), ...omitBy(opt, isUndefined) }) //明給 undefined 之鍵 = 未給(不蓋掉前一層之值)
         if (opt.push && t.proposals.length) { store.pushFrontier(t.proposals) }
         return t
     }
@@ -368,14 +379,14 @@ export let createRsi = (cfg = {}) => {
         let n = store.updateNode(id, (x) => {
             x.evidence = x.evidence || { refs: [] }
             x.evidence.refs = x.evidence.refs || []
-            for (let [k, v] of toPairs(set || {})) { x.evidence[k] = v }
+            for (let [k, v] of toPairs(set || {})) { setOwnKey(x.evidence, k, v) }
             x.evidence.refs.push({ ref, set, note, at: nowIso() })
             rescore(x, domain)
         })
         if (!n) { throw new Error('setEvidence: 無此節點') }
         return n
     }
-    rsi.rescoreAll = () => { let k = 0; for (let r of store.listIndex()) { if (store.updateNode(r.id, (n) => (n.raw ? void rescore(n, domain) : false))) { k++ } } return k }
+    rsi.rescoreAll = () => { let k = 0; for (let r of store.listIndex()) { if (store.updateNode(r.id, (n) => (!isNil(n.raw) ? void rescore(n, domain) : false))) { k++ } } return k }
     rsi.invalidate = (ids, why) => store.setStatus(ids, STATUS.INVALID, { notes: { invalid: { why, at: nowIso() } } })
     rsi.aliasMap = () => view.aliasOf(store.loadNodes())
     rsi.summaries = () => loadSummaries(paths)

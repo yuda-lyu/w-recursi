@@ -333,7 +333,7 @@ describe('設定鍵之無效值處置', function () {
         //下限本身為有效值(行程數類 1、臂數類 0)
         let min = mk('ci12e', { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 })
         assert.deepStrictEqual(_.pick(min.budget, ['arms', 'novelty', 'global', 'rounds', 'workers', 'maxGlobalWorkers']), { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 })
-        //optNum 之預設匯出 = 具名匯出(本套件之模組慣例)
+        //optNum 之預設匯出 = 具名匯出(本套件之模組慣例;只供模組間使用之 checkBools 不入, 形狀不變)
         assert.deepStrictEqual(Object.keys(optNum).sort(), ['budgetOf', 'isPathStr', 'readerOf', 'strictChildPath', 'strictPathOr'])
         //budgetOf 之下限本身可用於覆寫(0 覆寫非 0 之預設)
         assert.deepStrictEqual(optNum.budgetOf({ arms: 1, novelty: 1, global: 1, rounds: 1 }, { arms: 0, novelty: 0, global: 0, rounds: 0 }), { arms: 0, novelty: 0, global: 0, rounds: 0 })
@@ -1135,11 +1135,12 @@ describe('設定鍵之無效值處置', function () {
             assert.throws(() => store.updateNode(v, () => {}), { message: msgOf('id') }, `updateNode ${v}`)
             assert.deepStrictEqual(fs.readdirSync(root), [], `${v}:不建任何夾與檔`)
         }
-        assert.throws(() => store.claimNodes([{ id: '', spec: P(1, 1) }], { round: 1 }), { message: msgOf('items[0].id') })
+        assert.throws(() => store.claimNodes([{ id: '', spec: P(1, 1) }], { round: 1 }), { message: 'invalid items[0].id: must be a non-empty string' })
         assert.throws(() => store.putNode({ id: '', spec: P(1, 1) }), { message: 'putNode: 缺 id' })
-        assert.deepStrictEqual(fs.readdirSync(root), [], '空字串:不建任何夾與檔')
-        //合法 id(含數字、點開頭、連續點)照舊
-        for (let v of ['n1', 7, 'a..b', '..a', '.']) {
+        assert.throws(() => store.putNode({ id: 7, spec: P(1, 1) }), { message: 'invalid node.id: must be a non-empty string' })
+        assert.deepStrictEqual(fs.readdirSync(root), [], '空字串與非字串:不建任何夾與檔')
+        //合法 id(點開頭、連續點)照舊
+        for (let v of ['n1', 'a..b', '..a', '.']) {
             store.putNode({ id: v, spec: P(2, 2), status: STATUS.EXECUTED })
             assert.strictEqual(fs.existsSync(path.join(paths.nodes, `${v}.json.gz`)), true, `id=${v}`)
             assert.strictEqual(store.updateNode(v, (n) => {
