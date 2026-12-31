@@ -75,6 +75,30 @@ describe('cli:真實呼叫端用法(node src/cli.mjs --config <cfg.mjs> --mode �
         let bad = cli('--mode', 'nope')
         assert.notEqual(bad.code, 0)
     })
+    it('旗標 --rounds(1 至 100)、--stale-ms(非負整數)、--accept、--no-dream、--push 之收受;--help 載 --stale-ms 之用途', function () {
+        this.timeout(120000)
+        let root = path.join(t.dir, 'flags')
+        let run = (...args) => { let r = spawnSync(process.execPath, [path.join(FD_PACK, 'src', 'cli.mjs'), '--config', path.join(FD_TEST, 'tools', 'toyConfig.mjs'), ...args], { env: { ...process.env, RSI_ROOT: root }, encoding: 'utf8', cwd: FD_PACK, windowsHide: true }); return { code: r.status, out: `${r.stdout}${r.stderr}` } }
+        assert.equal(run('--mode', 'init').code, 0)
+        for (let [args, code] of [
+            [['auto', '--no-dream'], 0],
+            [['dream', '--rounds', '1'], 0],
+            [['dream', '--rounds', '100'], 0],
+            [['dream', '--rounds', '0'], 2],
+            [['dream', '--rounds', '101'], 2],
+            [['dream', '--rounds', '1.5'], 2],
+            [['dream', '--accept'], 0],
+            [['turning', '--push'], 0],
+            [['reclaim', '--stale-ms', '0'], 0],
+            [['reclaim', '--stale-ms', '-1'], 2],
+            [['reclaim', '--stale-ms=-1'], 2],
+            [['reclaim', '--stale-ms', 'x'], 2],
+        ]) {
+            let r = run('--mode', ...args)
+            assert.equal(r.code, code, `${args.join(' ')}\n${r.out}`)
+        }
+        assert.match(run('--help').out, /--stale-ms .*沒有行程編號之舊認領逾此毫秒數才回收/)
+    })
     it('auto 之領域鉤子失敗 ⇒ 離開碼 1、印錯誤, 報告仍落地(2026-09-26 審查:原離開碼 0)', function () {
         this.timeout(120000)
         let root = path.join(t.dir, 'hookfail')

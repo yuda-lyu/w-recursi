@@ -1136,7 +1136,7 @@ describe('設定鍵之無效值處置', function () {
             assert.deepStrictEqual(fs.readdirSync(root), [], `${v}:不建任何夾與檔`)
         }
         assert.throws(() => store.claimNodes([{ id: '', spec: P(1, 1) }], { round: 1 }), { message: 'invalid items[0].id: must be a non-empty string' })
-        assert.throws(() => store.putNode({ id: '', spec: P(1, 1) }), { message: 'putNode: 缺 id' })
+        assert.throws(() => store.putNode({ id: '', spec: P(1, 1) }), { message: 'invalid node.id: must be a non-empty string' })
         assert.throws(() => store.putNode({ id: 7, spec: P(1, 1) }), { message: 'invalid node.id: must be a non-empty string' })
         assert.deepStrictEqual(fs.readdirSync(root), [], '空字串與非字串:不建任何夾與檔')
         //合法 id(點開頭、連續點)照舊

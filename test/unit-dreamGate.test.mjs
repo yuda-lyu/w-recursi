@@ -32,7 +32,8 @@ describe('sim/dream + loop/auto:維護中不寫分數、minIntervalMs 略過、�
         fs.writeFileSync(rsi.paths.current, "export { default, meta } from './null.mjs'\n")
         fs.copyFileSync(path.join(FD_PACK, 'src', 'search', 'policyV0.mjs'), path.join(rsi.paths.candidates, 'cand.mjs'))
         let d2 = await rsi.dream({ accept: true })
-        assert.equal(d2.decision.ok, false); assert.match(d2.decision.why, /維護中不升版/)
+        assert.deepStrictEqual(d2.decision, { ok: false, why: '維護中不升版(測試維護)', saturated: d2.saturated })
+        assert.equal(typeof d2.saturated, 'boolean')
         assert(!fs.existsSync(path.join(rsi.paths.policies, 'v1.mjs')))
         mt = null
         let d3 = await rsi.dream({ accept: true })
@@ -99,6 +100,31 @@ describe('sim/dream + loop/auto:維護中不寫分數、minIntervalMs 略過、�
         let c1 = await r0.auto({})
         assert(c1.dream, 'minIntervalMs 0 ⇒ 不經互斥')
         releaseSlots(h0)
+    })
+
+    it('略過之先後與 minIntervalMs 之界線:剛做過夢而他方持有租約 ⇒「同批已做」;0 ⇒ 不看上次時刻亦不經互斥;1 ⇒ 兩者皆看', async function () {
+        this.timeout(120000)
+        let hold = (rsi) => tryAcquireSlots(path.join(rsi.paths.policies, DREAM_MUTEX), { want: 1, max: 1 })
+        let whyOf = async (rsi) => { let a = await rsi.auto({}); return a.dreamSkip ? a.dreamSkip.why : null }
+        //上次做夢之時刻在未來(時鐘撥回):間隔為負, 小於任何門檻
+        let future = (rsi) => fs.appendFileSync(rsi.paths.scores, `${JSON.stringify({ at: new Date(Date.now() + 3600000).toISOString(), name: 'x' })}\n`)
+        //① 剛做過夢且他方持有租約 ⇒ 先判間隔
+        let r1 = fresh('gap1', { dream: { minIntervalMs: 1e9, targetLadder: 3 } })
+        assert.equal(await whyOf(r1), null)
+        let h1 = hold(r1)
+        assert.equal(await whyOf(r1), '同批已做')
+        releaseSlots(h1)
+        //② 0 ⇒ 每輪做夢
+        let r2 = fresh('gap0', { dream: { minIntervalMs: 0, targetLadder: 3 } })
+        future(r2)
+        assert.equal(await whyOf(r2), null)
+        //③ 1 ⇒ 看上次時刻, 亦經互斥
+        let r3 = fresh('gapOne', { dream: { minIntervalMs: 1, targetLadder: 3 } })
+        let h3 = hold(r3)
+        assert.equal(await whyOf(r3), '同批進行中')
+        future(r3)
+        assert.equal(await whyOf(r3), '同批已做')
+        releaseSlots(h3)
     })
 
     it('別名表備忘:別名表於一次做夢只算一次(當前 + 候選 × 全樣本 + 各切分共用);分數與逐次重算逐位同', async function () {

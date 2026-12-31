@@ -3,7 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { spawnSync } from 'child_process'
 import { pathToFileURL } from 'url'
-import { createRsi, checkDomain, lastChangeAtOf, unusedOf, validateCatalog } from '../src/index.mjs'
+import { createRsi, checkDomain, lastChangeAtOf, specHash, unusedOf, validateCatalog } from '../src/index.mjs'
 import policyV0, { meta as metaV0 } from '../src/search/policyV0.mjs'
 import * as toy from './tools/toy.mjs'
 import { CATALOG } from './tools/toyArms.mjs'
@@ -13,7 +13,7 @@ import { makeTmp, FD_PACK } from './tools/tmpdir.mjs'
 //輸入之檢查與無效值之處置(規則帳本 REC-03〈節點 id〉、REC-07〈一般物件〉、REC-23、REC-25〈布林選項〉〈0 為有效值〉、REC-26)
 //  I1 節點 id:claimNodes、putNode、updateNode、setStatus 對非字串或空字串之 id ⇒ 拋固定訊息, 不寫任何檔;同批之他筆亦不寫
 //  I2 領域物件:非一般物件(陣列、字串、函式、類別實例、Map、Date)⇒ createRsi 拒絕而訊息指明;checkDomain 同一判定;巢狀之 gates、hooks、evaluator 等亦同
-//  I3 布林選項給了而非布林 ⇒ explore、auto、dream 皆拒, 先於任何寫入;true、false、null、undefined 照收
+//  I3 布林選項給了而非布林 ⇒ explore、auto、dream、turning 皆拒, 先於任何寫入;true、false、null、undefined 照收;繼承而來者(不論其值)視為未給
 //  I4 策略開發請求之標記毀損 ⇒ 視為不存在而重寫並告知;標記有效 ⇒ 照舊不重複;讀不到(非毀損)⇒ 照拋
 //  I5 policyDevCheck 之 opt 明給 undefined、null 之鍵 ⇒ 不蓋掉 cfg.policyDev;turning 之 opt 亦同
 //  I6 改版時刻:帶偏移之時刻亦收, 回原字串, 比較以時刻;不存在之日期、無時區者不收
@@ -44,7 +44,7 @@ describe('輸入之檢查:節點 id、領域物件、布林選項、標記、設
                 ['claimNodes', () => rsi.store.claimNodes([{ id: 'ok', spec }, { id, spec }]), /^invalid items\[1\]\.id: must be a non-empty string$/],
                 ['updateNode', () => rsi.store.updateNode(id, () => {}), /^invalid id: must be a non-empty string$/],
                 ['setStatus', () => rsi.store.setStatus(['ok', id], 'stale'), /^invalid ids\[1\]: must be a non-empty string$/],
-                ['putNode', () => rsi.store.putNode({ id, spec }), /^(putNode: 缺 id|invalid node\.id: must be a non-empty string)$/],
+                ['putNode', () => rsi.store.putNode({ id, spec }), /^invalid node\.id: must be a non-empty string$/],
             ]) { assert.throws(fn, (e) => re.test(e.message), `${name} ${String(id)}`) }
         }
         assert.equal(fs.existsSync(rsi.paths.root), false, '未建任何夾或檔')
@@ -77,7 +77,7 @@ describe('輸入之檢查:節點 id、領域物件、布林選項、標記、設
         }
     })
 
-    it('I3 布林選項給了而非布林 ⇒ explore、auto、dream 皆拒, 先於任何寫入', async () => {
+    it('I3 布林選項給了而非布林 ⇒ explore、auto、dream、turning 皆拒, 先於任何寫入', async () => {
         let rsi = mk('i3')
         let bads = ['false', 'true', '', 0, 1, {}, [], NaN]
         for (let [fn, keys] of [['explore', ['dry', 'ackPending', 'resume']], ['auto', ['dry', 'ackPending', 'resume', 'accept', 'noDream']], ['dream', ['accept', 'currentOnly']]]) {
@@ -85,12 +85,51 @@ describe('輸入之檢查:節點 id、領域物件、布林選項、標記、設
                 for (let v of bads) { await assert.rejects(rsi[fn]({ [k]: v }), (e) => e.message === `invalid opt.${k}: must be a boolean`, `${fn} ${k} ${String(v)}`) }
             }
         }
+        for (let v of bads) { assert.throws(() => rsi.turning({ push: v }), { message: 'invalid opt.push: must be a boolean' }, `turning push ${String(v)}`) }
         assert.equal(fs.existsSync(rsi.paths.root), false, '未建任何夾或檔')
         rsi.init()
         for (let v of [undefined, null, false]) { assert.ok((await rsi.explore({ dry: v, ackPending: v, resume: v })).summary) }
         assert.equal((await rsi.explore({ dry: true })).dry, true)
         assert.equal((await rsi.auto({ noDream: true, accept: false })).dream, null)
         assert.equal((await rsi.dream({ accept: null, currentOnly: undefined })).decision, null)
+    })
+
+    //一條有效邊(父 → 子之 x 步進)⇒ 有轉折點提案而前緣為空
+    let edged = (name) => {
+        let rsi = mk(name).init()
+        let put = (id, parent, round, S, x, operator) => rsi.store.putNode({ id, parent, round, status: 'executed', spec: { kind: 'point', x, y: 0 }, specHash: specHash({ kind: 'point', x, y: 0 }), score: { S, ladder: 1 }, origin: { operator } })
+        put('p', 'root', 1, 60, 0, null)
+        put('c', 'p', 2, 70, 2, 'P.x')
+        return rsi
+    }
+    it('I3 turning 之 push:true 才寫入前緣;非布林者拋錯而不寫入;null、未給、false 與繼承而來者只回提案', () => {
+        let rsi = edged('i3b')
+        let n = rsi.turning().proposals.length
+        assert.ok(n > 0, '前提:有提案')
+        assert.throws(() => rsi.turning({ push: 'false' }), { message: 'invalid opt.push: must be a boolean' })
+        for (let o of [{ push: null }, { push: undefined }, { push: false }, Object.create({ push: true }), Object.create({ push: 'false' })]) { assert.equal(rsi.turning(o).proposals.length, n) }
+        assert.deepEqual(rsi.store.listFrontier(), [])
+        assert.equal(rsi.turning({ push: true }).proposals.length, n)
+        assert.equal(rsi.store.listFrontier().length, n)
+    })
+
+    it('I3 繼承而來之布林選項視為未給:值不合者不拋, 為 true 者不生效(explore、auto、dream)', async () => {
+        let rsi = mk('i3c').init()
+        for (let v of ['false', true]) {
+            let ex = await rsi.explore(Object.create({ dry: v, ackPending: v, resume: v }))
+            assert.ok(ex.summary && ex.dry !== true, '照常開輪')
+        }
+        fs.copyFileSync(path.join(FD_PACK, 'src', 'search', 'policyV0.mjs'), path.join(rsi.paths.candidates, 'c1.mjs'))
+        for (let v of ['false', true]) {
+            let d = await rsi.dream(Object.create({ accept: v, currentOnly: v }))
+            assert.deepEqual([d.decision, d.rows.length], [null, 2], `dream:不升版而候選照評(${String(v)})`)
+            let a = await rsi.auto(Object.create({ accept: v, noDream: v, dry: v }))
+            assert.deepEqual([a.dream.decision, a.dream.rows.length], [null, 1], `auto:照常做夢, 只評當前策略(${String(v)})`)
+        }
+        //對照:自有鍵照生效
+        assert.equal((await rsi.auto({ noDream: true })).dream, null)
+        assert.equal((await rsi.dream({ currentOnly: true })).rows.length, 1)
+        assert.notEqual((await rsi.dream({ accept: true })).decision, null)
     })
 
     //連續兩輪無新階梯之輪次摘要 ⇒ 觸發
@@ -219,14 +258,27 @@ describe('輸入之檢查:節點 id、領域物件、布林選項、標記、設
         assert.ok(Object.values(metaV0).every((x) => typeof x === 'string' && x.length > 0))
     })
 
-    it('I9 status 之 top 為 0 ⇒ 不列最佳節點;未給 ⇒ 至多 8', async () => {
+    it('I9 status 之 top 為 0 ⇒ 不列最佳節點;未給與無效值 ⇒ 至多 8', async () => {
         let rsi = mk('i9').init()
-        for (let i = 0; i < 4; i++) { await rsi.explore() }
+        for (let i = 0; i < 12; i++) { rsi.store.putNode({ id: `n${i}`, parent: 'root', round: 1, status: 'executed', spec: { kind: 'point', x: i, y: 0 }, specHash: specHash({ kind: 'point', x: i, y: 0 }), score: { S: i, ladder: 1 } }) }
         assert.equal((await rsi.status({ print: false, top: 0 })).top.length, 0)
         assert.equal((await rsi.status({ print: false, top: 2 })).top.length, 2)
         let n = rsi.store.listIndex().filter((r) => r.status === 'executed').length
         assert.equal((await rsi.status({ print: false })).top.length, Math.min(8, n))
         assert.equal((await rsi.status({ print: false, top: null })).top.length, Math.min(8, n))
+        assert.ok(n > 9, `前提:節點數逾預設(${n})`)
+        for (let v of [NaN, '', ' ', 'x', false, true, -1, 1.5, Infinity, {}, [], [3]]) { assert.equal((await rsi.status({ print: false, top: v })).top.length, 8, `top = ${typeof v} ${String(v)}`) }
+        assert.equal((await rsi.status({ print: false, top: '2' })).top.length, 2, '十進位數字字串照收')
+        assert.equal((await rsi.status({ print: false, top: 9 })).top.length, 9)
+        //debug 時無效值提示一次, 含套件名、鍵名、可給之值與預設值
+        let msgs = []
+        await rsi.status({ print: false, top: 'x', debug: true, funLog: (m) => msgs.push(m) })
+        assert.deepEqual(msgs, ['[w-recursi] invalid opt.top: must be a non-negative integer, using default 8'])
+        //次序:先階梯、後 S, 皆由大到小
+        let rsi2 = mk('i9b').init()
+        let put = (id, ladder, S) => { let spec = { kind: 'point', x: S, y: ladder }; rsi2.store.putNode({ id, parent: 'root', round: 1, status: 'executed', spec, specHash: specHash(spec), score: { S, ladder } }) }
+        put('a', 1, 9); put('b', 3, 1); put('c', 2, 5); put('d', 3, 4)
+        assert.deepEqual((await rsi2.status({ print: false, top: 3 })).top.map((r) => r.id), ['d', 'b', 'c'])
     })
 
     it('I10 RSI_WRITE_ROOT:狀態根或暫存夾在允許之根外 ⇒ init、explore、status 之初始化皆拋而不建任何夾;乾跑照常;既有之狀態根照常唯讀', () => {

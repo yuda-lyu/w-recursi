@@ -1,13 +1,13 @@
 {
   "name": "w-recursi",
-  "version": "1.0.74",
+  "version": "1.0.75",
   "description": "領域無關之遞迴自我改進(RSI)搜尋迴圈引擎",
   "main": "dist/w-recursi.umd.js",
   "dependencies": {
-    "wsemi": "^1.9.129"
+    "wsemi": "^1.9.132"
   },
   "devDependencies": {
-    "w-package-tools": "^1.1.46"
+    "w-package-tools": "^1.1.49"
   },
   "scripts": {
     "test": "mocha --no-parallel \"test/*.test.mjs\" --timeout 180000",

@@ -62,7 +62,7 @@ export const FRONTIER_BLOCKED = 'blocked'
 /**
  * 發現樹之儲存(多 session 併行安全:所有「讀 → 改 → 整檔重寫」皆在跨程序鎖內):nodes/{id}.json.gz 完整節點、index.jsonl 每節點一行摘要、frontier.jsonl 提出但未執行之候選、lore.jsonl 方向性經驗(只追加)
  *
- * @param {Object} o 輸入 { paths:Object(makePaths 之回傳,必填), domain:Object(summarize、carrierOf、indexExtra 等鉤子), claims:Object(staleMs) };claims 與 reclaimStale(opt) 之 opt:null / 未給 = 未給,給了而非一般物件 ⇒ 拋錯
+ * @param {Object} o 輸入 { paths:Object(makePaths 之回傳,必填), domain:Object(summarize、carrierOf、indexExtra 等鉤子), claims:Object(staleMs:無行程編號之舊認領逾此毫秒數才可回收, 預設 7200000;認領者之行程存活者一律不回收) };claims 與 reclaimStale(opt) 之 opt:null / 未給 = 未給,給了而非一般物件 ⇒ 拋錯
  * @returns {Object} 回傳 { paths, fpNode, getNode, hasNode, putNode(node, { skipIfStatus }), updateNode(id, fn), claimNodes(items, { round, by }), setStatus(ids, status, opt), reclaimStale(opt), resumeClaims(ids, { round, by, isLive, rerun, guard }), peekResume(ids, { round, isLive, rerun }), listIndex, indexRowOf, loadNodes(pred), listFrontier, pushFrontier(items), markFrontier(hashes, status), resolveFrontier(outcomes, opt), claimFrontier(hash, by, opt), releaseFrontier(hash, by, status, opt), listLore, appendLore(row), lock(fn, name) }
  * @throws {Error} claims 給了而非一般物件、claims.staleMs 給了而無效時拋出;讀取節點檔時(getNode / loadNodes 等)內容毀損 ⇒ 拋出「<檔> 解壓失敗」或「<檔> 非 JSON」;寫入節點檔時(putNode / claimNodes / updateNode 等)id 非單一檔名片段(含 / \、為 ".."、空、含 NUL 或孤立代理碼元)⇒ 拋出,不寫出 nodes 夾外;appendLore 寫不進 ⇒ 拋出「tree/lore.jsonl 寫不進(<錯誤碼>)」並帶 code
  * @example
@@ -146,7 +146,6 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
     //    (explore 之閘門拒絕存根以 OCCUPIED 呼叫:存根不得覆寫已執行 / 認領中 / 已拒之節點)
     let putNode = (node, opt = {}) => {
         //id 之檢查先於任何建夾與寫入
-        if (!node.id) { throw new Error('putNode: 缺 id') }
         fpWrite(node.id, 'node.id')
         paths.ensure()
         let skip = opt && opt.skipIfStatus ? new Set(opt.skipIfStatus) : null

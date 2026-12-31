@@ -13,7 +13,7 @@ import { withLock } from '../core/lock.mjs'
 import { appendJsonlNamed, appendLineNamed, readJsonl, writeFileAtomic } from '../core/jsonl.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
 import { nowIso, sha, canonicalJson } from '../core/canonical.mjs'
-import { checkBools } from '../core/optNum.mjs'
+import { checkBools, flagOf } from '../core/optNum.mjs'
 import { checkPolicySource } from '../tree/view.mjs'
 import { evaluatePolicy, accept, aliasMapOfNodes, cleanSimOpt, scoreErrorOf } from './replay.mjs'
 
@@ -230,6 +230,7 @@ export let maintenanceOf = (cfg) => {
 export let makeDream = (rsi) => async (opt = {}) => {
     let { paths, store, view, domain } = rsi
     checkBools(opt, ['accept', 'currentOnly']) //給了而非布林 ⇒ 拋錯, 先於任何寫入(accept 決定是否升版)
+    let isAccept = flagOf(opt, 'accept')
     paths.ensure()
     //2026-09-27:cfg.dream 之 defaultReplays / minGlobal / targetLadder / lambda / mu 亦為重放選項(呼叫端 opt 優先)
     //2026-10-02:cfg.dream.structural(plan, { view, round }) → 違規數(結構保底;replay.mjs ⑥)亦傳入重放
@@ -250,7 +251,7 @@ export let makeDream = (rsi) => async (opt = {}) => {
     let rows = [{ name: `current(${cur.meta.name})`, fp: cur.fp, meta: cur.meta, ...scoredOf(curScore), isCurrent: true }]
     //opt.currentOnly(2026-10-07):只打當前策略 —— 候選之接受只由 --accept 判, 輪內重打候選只耗時;
     //  原於打完當前後才列舉候選 ⇒ 他方策略開發代理於做夢中寫入之候選亦被重打(某輪因此逾背景 2 小時存活上限而被停, 無 DONE.json)
-    let cands = opt.currentOnly ? [] : (fs.existsSync(paths.candidates) ? fs.readdirSync(paths.candidates).filter((f) => f.endsWith('.mjs')).sort() : [])
+    let cands = flagOf(opt, 'currentOnly') ? [] : (fs.existsSync(paths.candidates) ? fs.readdirSync(paths.candidates).filter((f) => f.endsWith('.mjs')).sort() : [])
     for (let f of cands) {
         let c = await loadPolicyFile(path.join(paths.candidates, f), forbidden)
         if (c.error) { rows.push({ name: f, fp: c.fp, error: c.error }); continue }
@@ -275,8 +276,8 @@ export let makeDream = (rsi) => async (opt = {}) => {
     let saturated = (scored.length > 0 && scored.every((r) => r.score.timeSplits.length > 0 && r.score.timeSplits.every((t) => t.unknown === 0)))
         || (scored.length > 1 && !rows[0].error && scored.every((r) => Math.abs(r.score.heldOutMean - curScore.heldOutMean) <= Math.max(0.01 * Math.abs(curScore.heldOutMean), 1e-9)))
     let decision = null
-    if (opt.accept && mt) { decision = { ok: false, why: `維護中不升版(${mt})`, saturated } }
-    else if (opt.accept) {
+    if (isAccept && mt) { decision = { ok: false, why: `維護中不升版(${mt})`, saturated } }
+    else if (isAccept) {
         //探索保底(replay.mjs ⑤;2026-09-27):globalShort > 0 之候選不參與升版比較
         let floorOk = rows.filter((r) => !r.isCurrent && r.score && !r.error && !(r.score.globalShort > 0) && !(r.score.structuralShort > 0)) //2026-10-02:結構保底(replay.mjs ⑥)
         let best = maxBy(floorOk, (r) => r.score.heldOutMean)

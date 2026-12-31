@@ -103,8 +103,10 @@ export let strictChildPath = (dir, seg, file, name) => {
     return fp
 }
 
+let hasOwnOpt = (opt, k) => opt !== undefined && opt !== null && Object.hasOwn(opt, k)
 /**
- * 布林選項之檢查(explore、dream、auto 之入口;先於任何寫入):所列之鍵未給(undefined / null)⇒ 通過;給了而非布林(如字串 'false'、數字)⇒ 拋固定訊息(不回顯給定之值)。
+ * 布林選項之檢查(explore、dream、auto、turning 之入口;先於任何寫入):所列之鍵未給(undefined / null)⇒ 通過;給了而非布林(如字串 'false'、數字)⇒ 拋固定訊息(不回顯給定之值)。
+ * 只認自有鍵(與其他選項之讀取相同):繼承而來者視為未給,其值以 flagOf 讀取。
  * 以真假值判讀會把 'false' 當成開啟、以 === true 判讀會把 'true' 當成未給,兩者皆不報錯
  *
  * @param {Object|null} opt 輸入選項
@@ -118,10 +120,22 @@ export let strictChildPath = (dir, seg, file, name) => {
  */
 export let checkBools = (opt, names) => {
     for (let k of names) {
-        let v = opt?.[k]
+        let v = hasOwnOpt(opt, k) ? opt[k] : null
         if (v !== undefined && v !== null && !isbol(v)) { throw new Error(`invalid opt.${k}: must be a boolean`) }
     }
 }
+
+/**
+ * 布林選項之值(先經 checkBools):自有鍵而為 true ⇒ true;未給、null、false 與繼承而來者 ⇒ false
+ *
+ * @param {Object|null} opt 輸入選項
+ * @param {String} name 輸入鍵名
+ * @returns {Boolean} 回傳是否開啟
+ * @example
+ * console.log(flagOf({ push: true }, 'push'), flagOf({ push: null }, 'push'), flagOf(Object.create({ push: true }), 'push'))
+ * // => true false false
+ */
+export let flagOf = (opt, name) => hasOwnOpt(opt, name) && opt[name] === true
 
 //預算鍵之下限(cfg.budget 與 explore 之單次覆寫共用):臂數類為非負整數;行程數類為正整數
 const BUDGET_MIN = { arms: 0, novelty: 0, global: 0, rounds: 0, workers: 1, maxGlobalWorkers: 1 }

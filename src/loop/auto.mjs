@@ -10,7 +10,7 @@ import { reportOf } from './report.mjs'
 import { lastDreamAt } from '../sim/dream.mjs'
 import { tryAcquireSlots, releaseSlots, slotsStatus } from '../core/slots.mjs'
 import { hookFailureOf } from '../core/hookResult.mjs'
-import { checkBools } from '../core/optNum.mjs'
+import { checkBools, flagOf } from '../core/optNum.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
 
 
@@ -56,7 +56,7 @@ let deadlineGateOf = (opt) => {
 let isoOf = (ms) => { let d = new Date(ms); return Number.isNaN(d.getTime()) ? null : d.toISOString() }
 let deadlineSkipOf = (g, at) => ({ why: DEADLINE_WHY, detail: g.why || '截止點已過', at: new Date().toISOString(), deadlineAt: isoOf(at), ...(Number.isFinite(g.needMs) ? { needSec: Math.round(g.needMs / 1000) } : {}), ...(Number.isFinite(g.leftMs) ? { leftSec: Math.round(g.leftMs / 1000) } : {}) })
 /**
- * 每輪標準動作工廠(createRsi 以之組 rsi.auto):探索 → 做夢快照(寫 scores.jsonl;可設 dream.everyRound = false 或 minIntervalMs 交由獨立排程)→ 領域鉤子(afterRound;失敗 ⇒ hook.failed)→ 策略開發觸發判定 → 報告。接受新策略(dream --accept)刻意不在此(單一寫者步驟,由策略開發代理另行執行)。opt.deadlineAt(毫秒)給出時,做夢開工前判截止點
+ * 每輪標準動作工廠(createRsi 以之組 rsi.auto):探索 → 做夢快照(寫 scores.jsonl;只評當前策略,候選策略由 opt.accept 為 true 或另行呼叫 rsi.dream() 評分;可設 dream.everyRound = false 或 minIntervalMs 交由獨立排程)→ 領域鉤子(afterRound;失敗 ⇒ hook.failed)→ 策略開發觸發判定 → 報告。接受新策略(dream --accept)刻意不在此(單一寫者步驟,由策略開發代理另行執行)。opt.deadlineAt(毫秒)給出時,做夢開工前判截止點
  *
  * @param {Object} rsi 輸入實例
  * @returns {Function} 回傳 async (opt) => { ...explore 之結果, dream, dreamSkip, hook, policyDev, stagesSec, paused?(暫停時:{ at: 'nodes' | 'beforeDream', why, … }) };opt: explore 之 opt + { accept, noDream, deadlineAt, mayStart, shouldPause(stage)('nodes' | 'dream';真值 ⇒ 停在該安全點) }
@@ -86,6 +86,7 @@ export let makeAuto = (rsi) => async (opt = {}) => {
     let { paths, domain } = rsi
     let sec = (t) => round((Date.now() - t) / 1000, 1)
     checkBools(opt, ['dry', 'ackPending', 'resume', 'accept', 'noDream']) //給了而非布林 ⇒ 探索之前拋錯
+    let isAccept = flagOf(opt, 'accept'), isNoDream = flagOf(opt, 'noDream')
     let DL = deadlineGateOf(opt)
     let t0 = Date.now()
     let ex = await rsi.explore(opt)
@@ -103,17 +104,17 @@ export let makeAuto = (rsi) => async (opt = {}) => {
     }
     let d = null, dreamSkip = null
     let dcfg = get(rsi.cfg, 'dream', {}) || {}
-    let every = dcfg.everyRound !== false && !opt.noDream
+    let every = dcfg.everyRound !== false && !isNoDream
     //排程第 951 項(K3 / K4):有效數字(數字或十進位數字字串)用轉換值;其餘(Infinity、布林、空字串、0x10…)視為 0 = 每輪做夢(原 Infinity ⇒ 做夢永遠略過)
     let minMs = isenum(dcfg.minIntervalMs) ? Number(dcfg.minIntervalMs) : 0
-    let last = every && minMs > 0 && !opt.accept ? lastDreamAt(paths) : null
+    let last = every && minMs > 0 && !isAccept ? lastDreamAt(paths) : null
     let gapMs = last ? Date.now() - Date.parse(last) : NaN
     let tDream = Date.now()
-    if (!every) { dreamSkip = { why: opt.noDream ? '--no-dream' : 'dream.everyRound = false' } }
+    if (!every) { dreamSkip = { why: isNoDream ? '--no-dream' : 'dream.everyRound = false' } }
     else if (last && Number.isFinite(gapMs) && gapMs < minMs) { dreamSkip = { why: '同批已做', last, gapMin: round(gapMs / 60000, 1), minIntervalMin: round(minMs / 60000, 1) } }
     else {
         let fdMtx = path.join(paths.policies, DREAM_MUTEX)
-        let h = minMs > 0 && !opt.accept ? tryAcquireSlots(fdMtx, { want: 1, max: 1 }) : null
+        let h = minMs > 0 && !isAccept ? tryAcquireSlots(fdMtx, { want: 1, max: 1 }) : null
         if (h && !h.length) {
             let hold = slotsStatus(fdMtx, { max: 1 }).find((s) => !s.dead)
             dreamSkip = { why: '同批進行中', holder: hold ? `pid ${hold.pid} 自 ${hold.at}` : null }
@@ -125,7 +126,7 @@ export let makeAuto = (rsi) => async (opt = {}) => {
                 let dg = null
                 if (last2 && Number.isFinite(gap2) && gap2 < minMs) { dreamSkip = { why: '同批已做', last: last2, gapMin: round(gap2 / 60000, 1), minIntervalMin: round(minMs / 60000, 1) } }
                 else if (DL && !(dg = DL.gate('dream')).ok) { dreamSkip = deadlineSkipOf(dg, DL.at) } //輪之截止點:做夢開工前判
-                else { d = await rsi.dream({ accept: !!opt.accept, currentOnly: !opt.accept }) } //輪內做夢只打當前(--accept 照舊打全部;2026-10-07)
+                else { d = await rsi.dream({ accept: isAccept, currentOnly: !isAccept }) } //輪內做夢只打當前(--accept 照舊打全部;2026-10-07)
             }
             finally { if (h) { releaseSlots(h) } }
         }

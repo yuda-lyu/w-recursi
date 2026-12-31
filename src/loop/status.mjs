@@ -4,6 +4,7 @@ import orderBy from 'lodash-es/orderBy.js'
 import pick from 'lodash-es/pick.js'
 import round from 'lodash-es/round.js'
 import toPairs from 'lodash-es/toPairs.js'
+import getOptReader from 'wsemi/src/getOptReader.mjs'
 import { loadSummaries } from './explore.mjs'
 import { slotsInUse } from '../core/slots.mjs'
 
@@ -15,7 +16,7 @@ let fmt = (v, d = 2) => (isFinite(v) ? round(v, d) : '-')
  * 樹 / 前緣 / 策略 / 近況之摘要工廠(唯讀;createRsi 以之組 rsi.status)
  *
  * @param {Object} rsi 輸入實例
- * @returns {Function} 回傳 async (opt) => { nNodes, byStatus, ladders, carriers, top, policy, rounds, frontier, lore, claims, slotsInUse, last, arms? };opt: { print:Boolean(預設 true,印摘要), top:Number(最佳節點數,預設 8) }
+ * @returns {Function} 回傳 async (opt) => { nNodes, byStatus, ladders, carriers, top, policy, rounds, frontier, lore, claims, slotsInUse, last, arms? };opt: { print:Boolean(預設 true,印摘要), top:Number(最佳節點數,非負整數,0 為不列;未給或無效 ⇒ 8) }
  * @example
  * import fs from 'fs'
  * import os from 'os'
@@ -40,12 +41,13 @@ let fmt = (v, d = 2) => (isFinite(v) ? round(v, d) : '-')
  */
 export let makeStatus = (rsi) => async (opt = {}) => {
     let { paths, store } = rsi
+    let nTop = getOptReader('w-recursi', opt).int('top', 8, { use: 'count' }, 'a non-negative integer')
     let idx = store.listIndex()
     let byStatus = countBy(idx, 'status')
     let exec = idx.filter((r) => r.status === 'executed')
     let ladders = countBy(exec, (r) => r.ladder ?? 'na')
     let carriers = countBy(exec, (r) => r.carrier || 'na')
-    let top = orderBy(exec.filter((r) => isFinite(r.S)), ['ladder', 'S'], ['desc', 'desc']).slice(0, opt.top ?? 8)
+    let top = orderBy(exec.filter((r) => isFinite(r.S)), ['ladder', 'S'], ['desc', 'desc']).slice(0, nTop)
     let pol = await rsi.loadPolicy()
     let sums = loadSummaries(paths)
     let fr = store.listFrontier().filter((f) => f.status === 'proposed')

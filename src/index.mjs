@@ -21,7 +21,7 @@ import { withLock } from './core/lock.mjs'
 import { acquireSlots, tryAcquireSlots, releaseSlots, slotsInUse, slotsStatus, reclaimDeadSlots, slotAuxOf, pidAlive } from './core/slots.mjs'
 import { HOOK_FAIL_HEAD, hookFailureOf } from './core/hookResult.mjs'
 import { assertWriteRoot, writeRootsOf } from './core/writeRoot.mjs'
-import { budgetOf, readerOf, strictPathOr } from './core/optNum.mjs'
+import { budgetOf, checkBools, flagOf, readerOf, strictPathOr } from './core/optNum.mjs'
 import { makeStore, STATUS, OCCUPIED, FRONTIER_BLOCKED } from './tree/store.mjs'
 import { makeView, checkPolicySource, omitMask, policyViewOfNode } from './tree/view.mjs'
 import { makeNode, rescore } from './tree/node.mjs'
@@ -168,7 +168,7 @@ export let checkCfg = (cfg = {}) => {
  * domain 之已知鍵與簽名見 DOMAIN_KEYS(score 必填;evaluator 於 explore 才需要);cfg 之已知頂層鍵見 CFG_KEYS。缺 root 或領域介面不符 ⇒ 拋錯;未知鍵 ⇒ 警告一次(cfg.strictDomain = true ⇒ 拋錯)。
  * 狀態根目錄須位於可解析 lodash-es 之專案內(init() 寫入之預設策略 v0.mjs 以套件名匯入 lodash-es)
  *
- * @param {Object} cfg 輸入 { root:String(狀態根目錄,必填), domain:Object, budget:Object, claims:Object({ staleMs, replanFillOnly }), dream:Object({ minIntervalMs, everyRound, targetLadder, defaultReplays, minGlobal, lambda, mu, margin, floor, structural }), policyDev:Object({ minRounds, ttlMs }), generation:Object({ ttlMs, escalateRounds, heartbeatMs, heartbeatStaleMs, debtAfterClaims }), frontier:Object({ maxRetries, maxTransient }), turning:Object({ enabled, minGain, topParents, maxProposals }), slots:Object({ timeoutMs, staleMs }), runner:Object({ keepDir, logDir, reclaimDays }), maintenance:Function, tmpDir:String, strictDomain:Boolean, aliasPre:Boolean, beforeWrite:Function, evidenceKeys:Array, arms:Object({ catalog, defaults, use, known }), governance:Object({ requireReview, maxPendingRounds, gateKinds }) }
+ * @param {Object} cfg 輸入 { root:String(狀態根目錄,必填), domain:Object, budget:Object, claims:Object({ staleMs, replanFillOnly }), dream:Object({ minIntervalMs, everyRound, targetLadder, defaultReplays, minGlobal, lambda, mu, margin, floor, structural }), policyDev:Object({ minRounds, ttlMs }), generation:Object({ ttlMs, escalateRounds, heartbeatMs, heartbeatStaleMs, debtAfterClaims }), frontier:Object({ maxRetries, maxTransient }), turning:Object({ enabled, minGain, topParents, maxProposals }), slots:Object({ timeoutMs, staleMs }), runner:Object({ keepDir, logDir, reclaimDays }), maintenance:Function, tmpDir:String, strictDomain:Boolean, aliasPre:Boolean, beforeWrite:Function(只由命令列 src/cli.mjs 之寫入類模式於執行前呼叫,拋錯即不執行;程式介面不呼叫), evidenceKeys:Array, arms:Object({ catalog, defaults, use, known }), governance:Object({ requireReview, maxPendingRounds, gateKinds }) }
  * @returns {Object} 回傳實例 rsi:{ cfg, paths, domain, store, view, registry, budget, arms, baseCatalog, governance, reloadArms(), syncArms(), checkCatalog(catalog, opt), STATUS, OCCUPIED, specHash, canonicalJson, makeCtx, carriers, init(), loadPolicy(), runnerOpt(), idOf(spec), explore(opt), dream(opt), auto(opt), status(opt), policyDevCheck(fdRound, sums, opt), turning(opt), setEvidence(id, set, opt), rescoreAll(), invalidate(ids, why), aliasMap(), summaries(), clearGenRequest(opt) }
  * @throws {Error} 缺 root、領域介面不符、cfg 有 fatal 項(如臂目錄不合)、strictDomain 下有未知鍵時拋出
  * @example
@@ -365,12 +365,13 @@ export let createRsi = (cfg = {}) => {
     rsi.auto = makeAuto(rsi)
     rsi.status = makeStatus(rsi)
     rsi.policyDevCheck = (fdRound, sums, opt) => policyDevCheck(rsi, fdRound, sums || loadSummaries(paths), opt)
-    //轉折點提取(唯讀;opt.push = true 時寫入前緣);proposalBlock(2026-10-04):三種提案之產生端守門, 與 explore 同傳
+    //轉折點提取(唯讀;opt.push 為 true 時寫入前緣, 給了而非布林 ⇒ 拋錯, 先於任何寫入);proposalBlock(2026-10-04):三種提案之產生端守門, 與 explore 同傳
     rsi.turning = (opt = {}) => {
+        checkBools(opt, ['push'])
         let nodesAll = view.policyView()
         let occupied = new Set(nodesAll.filter((n) => OCCUPIED.has(n.status)).map((n) => specHash(n.spec)))
         let t = extractTurning(nodesAll, { registry, validateSpec: domain.validateSpec, occupied, excludeParent: domain.excludeParent, isAnchor: domain.isAnchor, transferBlock: domain.transferBlock, parentOk: domain.turningParentOk || null, normSpec: domain.normSpec || null, proposalBlock: domain.proposalBlock || null, ...omitBy(cfg.turning, isUndefined), ...omitBy(opt, isUndefined) }) //明給 undefined 之鍵 = 未給(不蓋掉前一層之值)
-        if (opt.push && t.proposals.length) { store.pushFrontier(t.proposals) }
+        if (flagOf(opt, 'push') && t.proposals.length) { store.pushFrontier(t.proposals) }
         return t
     }
     //人工認證之寫回:evidence 併入 → 重算分數(階梯)→ 入樹

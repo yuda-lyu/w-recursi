@@ -86,18 +86,22 @@ let medianOf = (a) => { let s = sortBy(a.filter(isFinite)); return s.length ? (s
 export let aliasMapOfNodes = (nodes, env) => (env && env.aliasOf ? env.aliasOf((nodes || []).filter((n) => n.status === 'executed' && n.score)) : new Map())
 
 /**
- * 計畫之形:須為物件(非陣列、非函式、非 Promise);expand、novelty、global 給了須為物件之陣列
+ * 計畫之形:須為物件(非陣列、非函式、非 Promise);expand、novelty、global 給了(null 與未給以外)須為陣列,其元素皆為一般物件
  *
  * @param {*} plan 輸入策略之回傳
  * @returns {String|null} 回傳不合之說明;合者 null
  * @example
- * console.log(planErrorOf({ expand: [], novelty: [] }), planErrorOf(null), planErrorOf({ expand: 5 }))
+ * console.log(planErrorOf({ expand: [], novelty: null }), planErrorOf(null), planErrorOf({ expand: 0 }))
  * // => null 策略未回傳計畫物件 計畫之 expand 須為物件之陣列
  */
 export let planErrorOf = (plan) => {
     if (!isObject(plan) || isArray(plan) || isFunction(plan)) { return '策略未回傳計畫物件' }
     if (isFunction(plan.then)) { return '策略回傳 Promise(須為同步函式)' }
-    for (let k of ['expand', 'novelty', 'global']) { if (plan[k] && !(isArray(plan[k]) && plan[k].every(isObject))) { return `計畫之 ${k} 須為物件之陣列` } }
+    for (let k of ['expand', 'novelty', 'global']) {
+        let rows = plan[k]
+        if (rows === undefined || rows === null) { continue }
+        if (!isArray(rows) || ![...rows].every(isPlainObject)) { return `計畫之 ${k} 須為物件之陣列` } //先展開:every 略過空位
+    }
     return null
 }
 /**

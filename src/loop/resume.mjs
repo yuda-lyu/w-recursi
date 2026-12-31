@@ -345,7 +345,7 @@ export let addToRoundOf = (rsi, req, opt = {}) => {
 
 //接手可接續之輪(explore 起跑時;cfg.resume):回 null(無可接續 / 未接到)或接手之內容
 //  同一把樹鎖內(store.resumeClaims 之 guard):輪尚未結束(他 session 未結案)且心跳未存活 ⇒ 登記本程序(起心跳 + 進行中集合), 再逐項 CAS;任一項之認領者存活 ⇒ 全部不接手
-//  check(輪號)(可省):治理之把關, 以所接手之輪號問, 不放行即拋;先於登記持有者與任何寫入
+//  check(輪號)(可省):接手前之檢查(擴充檔之再比對與選臂、治理之把關〔以所接手之輪號問〕), 不放行即拋;先於登記持有者與任何寫入
 let takeoverOf = (rsi, by, check = null) => {
     let cand = resumableRoundOf(rsi)
     if (!cand) { return null }

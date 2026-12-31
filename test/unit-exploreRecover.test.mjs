@@ -20,6 +20,8 @@ import { makeTmp } from './tools/tmpdir.mjs'
 //  R8 取號之後之終檢不放行 ⇒ 刪剛建之空輪夾;刪不掉 ⇒ 錯誤附該夾之位置
 //  R6 判讀回 null ⇒ explore 之收尾不拋錯, 節點為 executed 而 score 為 null
 //  R7 原料之有無只看 undefined / null:0、''、false 皆為有效原料(判讀有呼叫、狀態 executed)
+//  R9 接手既有之輪之前再比對擴充檔(有、無把關皆然):所選之臂已停用 ⇒ RSI_ARMS_REJECTED, 不登記為持有者、不寫任何檔;未選臂 ⇒ 以新目錄接續, 先重載後終檢
+//  R10 釋放認領逐項各自處理:一項失敗不影響其餘;整批改狀態失敗 ⇒ 逐項再試;最後仍有失敗者才寫標準錯誤一行
 describe('loop/explore:中途拋錯之後續、把關之輪號、判讀回 null', function () {
     this.timeout(60000)
     let t
@@ -168,6 +170,57 @@ describe('loop/explore:中途拋錯之後續、把關之輪號、判讀回 null'
         assert.equal(pending(rsi).length, 1, '前提:認領仍在')
     })
 
+    //收集寫往標準錯誤之文字
+    let stderrOf = async (fn) => {
+        let w = fs.writeSync, out = []
+        fs.writeSync = (fd, s, ...r) => { if (fd === 2) { out.push(String(s)); return String(s).length } return w(fd, s, ...r) }
+        try { await fn() }
+        finally { fs.writeSync = w }
+        return out
+    }
+    const LINE_EIO = '[w-recursi] 本輪之認領未能釋放(EIO);本行程結束後由 reclaimStale 回收\n'
+    let eio = () => Object.assign(new Error('不可寫'), { code: 'EIO' })
+
+    it('R10 已完成之節點補寫索引失敗 ⇒ 其餘未入樹之認領照樣釋放, 標準錯誤恰一行', async () => {
+        let { rsi } = mk('r10-done', { gates: { post: once(() => ({ ok: true }), 'boom', 2) } })
+        let put = rsi.store.putNode, hit = null
+        //第一個寫入結果者:節點檔寫成後索引還原為寫入前之內容而拋錯(= 寫索引時失敗);其補寫亦失敗
+        rsi.store.putNode = (n, ...r) => {
+            if (hit || n.status !== 'executed') { return put(n, ...r) }
+            hit = n.id
+            let before = fs.readFileSync(rsi.paths.index)
+            put(n, ...r)
+            fs.writeFileSync(rsi.paths.index, before)
+            throw new Error('boom')
+        }
+        rsi.store.updateNode = () => { throw eio() }
+        let out = await stderrOf(() => assert.rejects(rsi.explore(), /^Error: boom$/))
+        let rows = rsi.store.listIndex()
+        assert.equal(rows.length, 2, '前提:本輪恰兩項')
+        assert.equal(rows.find((r) => r.id === hit).status, 'planned', '前提:補寫失敗者仍為認領中')
+        assert.equal(rows.find((r) => r.id !== hit).status, 'stale', '另一項已釋放')
+        assert.deepEqual(out, [LINE_EIO])
+    })
+
+    it('R10 整批改狀態失敗 ⇒ 逐項再試:全部成功者不寫標準錯誤;其中一項仍失敗者恰一行而其餘照樣釋放', async () => {
+        for (let [name, stuck] of [['r10-all', false], ['r10-one', true]]) {
+            let { rsi } = mk(name, { gates: { post: () => { throw new Error('boom') } } })
+            let set = rsi.store.setStatus, bad = null, calls = []
+            rsi.store.setStatus = (ids, ...r) => {
+                calls.push(Array.isArray(ids) ? ids.length : 1)
+                if (Array.isArray(ids) && ids.length > 1) { bad = ids[0]; throw eio() }
+                if (stuck && String(ids) === bad) { throw eio() }
+                return set(ids, ...r)
+            }
+            let out = await stderrOf(() => assert.rejects(rsi.explore(), /^Error: boom$/))
+            assert.deepEqual(calls, [2, 1, 1], '整批一次, 其後逐項')
+            let rows = rsi.store.listIndex()
+            assert.deepEqual(rows.map((r) => (r.id === bad ? 'bad' : 'rest') + ':' + r.status).sort(), stuck ? ['bad:planned', 'rest:stale'] : ['bad:stale', 'rest:stale'])
+            for (let r of rows.filter((x) => x.status === 'stale')) { assert.match(rsi.store.getNode(r.id).notes.stale.error, /^輪次中途失敗:boom$/) }
+            assert.deepEqual(out, stuck ? [LINE_EIO] : [])
+        }
+    })
+
     for (let [name, fn, overOf] of [
         ['gates.post', () => ({ ok: true }), (f) => ({ gates: { post: f } })],
         ['score', toy.score, (f) => ({ score: f })],
@@ -285,6 +338,86 @@ describe('loop/explore:中途拋錯之後續、把關之輪號、判讀回 null'
         assert.notEqual(rsi.store.getNode(idDead).status, 'planned')
         rsi.governance.gate = g0
     })
+
+    it('R10 釋放紀錄之內容:時刻為釋放當時, 原因取訊息之前 200 字;拋出值不是 Error 者取其文字', async () => {
+        let i = 0
+        for (let [err, want] of [[new Error('m'.repeat(199) + 'xyz'), 'm'.repeat(199) + 'x'], ['只有文字', '只有文字'], [0, '0']]) {
+            let { rsi } = mk(`r10-note-${i++}`, { gates: { post: () => { throw err } } })
+            let t0 = Date.now()
+            await assert.rejects(rsi.explore(), (e) => Object.is(e, err))
+            let rows = rsi.store.listIndex().filter((r) => r.status === 'stale')
+            assert.equal(rows.length, 2, '前提:本輪之兩項皆未入樹')
+            for (let r of rows) {
+                let { at, ...rest } = rsi.store.getNode(r.id).notes.stale
+                assert.deepEqual(rest, { was: 'planned', error: `輪次中途失敗:${want}` })
+                let ms = Date.parse(at)
+                assert.ok(ms >= t0 && ms <= Date.now(), String(at))
+            }
+        }
+    })
+
+    it('R10 標準錯誤之說明:有錯誤碼者寫錯誤碼, 沒有者寫名稱, 兩者皆無者寫 Error', async () => {
+        let i = 0
+        for (let [err, want] of [[eio(), 'EIO'], [new TypeError('不可寫'), 'TypeError'], ['不可寫', 'Error'], [null, 'Error']]) {
+            let { rsi } = mk(`r10-line-${i++}`, { gates: { post: () => { throw new Error('boom') } } })
+            rsi.store.setStatus = () => { throw err }
+            let out = await stderrOf(() => assert.rejects(rsi.explore(), /^Error: boom$/))
+            assert.deepEqual(out, [LINE_EIO.replace('(EIO)', `(${want})`)])
+        }
+        //整批失敗後逐項再試:只有一項失敗, 或兩項之錯誤不同 ⇒ 皆列第一個
+        for (let [want, ...errs] of [['EIO', eio()], ['EIO', eio(), new TypeError('不可寫')], ['TypeError', new TypeError('不可寫')], ['TypeError', new TypeError('不可寫'), new RangeError('不可寫')]]) {
+            let { rsi } = mk(`r10-line-${i++}`, { gates: { post: () => { throw new Error('boom') } } })
+            let set = rsi.store.setStatus, left = [...errs]
+            rsi.store.setStatus = (x, ...a) => {
+                if (Array.isArray(x)) { throw new Error('整批') }
+                if (left.length) { throw left.shift() }
+                return set(x, ...a)
+            }
+            let out = await stderrOf(() => assert.rejects(rsi.explore(), /^Error: boom$/))
+            assert.deepEqual(out, [LINE_EIO.replace('(EIO)', `(${want})`)])
+            assert.equal(rsi.store.listIndex().filter((r) => r.status === 'stale').length, 2 - errs.length)
+        }
+    })
+
+    it('R11 策略所得之視圖帶本輪之輪號', async () => {
+        let { rsi } = mk('r11')
+        let load = rsi.loadPolicy, seen = []
+        rsi.loadPolicy = async (o) => { let p = await load(o); return { ...p, fn: (view, ...a) => { seen.push(view.round); return p.fn(view, ...a) } } }
+        await rsi.explore()
+        await rsi.explore()
+        assert.deepEqual([...new Set(seen)], [1, 2])
+    })
+
+    //起跑檢查(比對擴充檔、選臂、早檢)之後而接手之前改動狀態根:續跑之工作階段於該處取一次 runner 之選項
+    let beforeTakeover = (rsi, fn) => { let opt = rsi.runnerOpt, n = 0; rsi.runnerOpt = (...a) => { n++; if (n === 1) { fn() } return opt(...a) } }
+    let retirePx = (rsi) => { fs.mkdirSync(rsi.paths.governance, { recursive: true }); fs.writeFileSync(rsi.paths.govExtensions, JSON.stringify({ layers: [], arms: [{ op: 'retire', id: 'px', why: '停用' }] })) }
+    for (let [name, cfg, gated] of [['r9a', govCfg, true], ['r9b', { resume: true, arms: { catalog: CATALOG } }, false]]) {
+        it(`R9 接手之前所選之臂已停用(${gated ? '有' : '無'}把關)⇒ RSI_ARMS_REJECTED, 不登記為持有者、不寫任何檔;擴充檔還原後可接續`, async () => {
+            let rsi = await broken(name, cfg)
+            let before = null, idx = fs.readFileSync(rsi.paths.index, 'utf8')
+            beforeTakeover(rsi, () => { retirePx(rsi); before = treeOf(rsi.paths.root) })
+            await assert.rejects(rsi.explore({ useArms: ['px'] }), (e) => e.code === 'RSI_ARMS_REJECTED')
+            assert.ok(before, '前提:擴充檔於接手之前改寫')
+            assert.deepEqual(treeOf(rsi.paths.root), before)
+            assert.equal(fs.readFileSync(rsi.paths.index, 'utf8'), idx, '認領未動')
+            assert.equal(resumableRoundOf(rsi).round, 1, '仍可接續')
+            fs.rmSync(rsi.paths.govExtensions)
+            assert.equal((await rsi.explore({ useArms: ['px'] })).round, 1)
+        })
+        it(`R9 接手之前擴充檔已變而未選臂(${gated ? '有' : '無'}把關)⇒ 以新目錄接續同一輪${gated ? ';先重載後終檢, 皆於治理鎖內' : ', 不取治理鎖'}`, async () => {
+            let rsi = await broken(`${name}2`, cfg)
+            let fdLock = path.join(rsi.paths.governance, '.lock_governance'), seen = []
+            let look = (who) => seen.push([who, rsi.arms.get('px').status, fs.existsSync(fdLock)])
+            let gate = rsi.governance.gate, sync = rsi.syncArms
+            rsi.governance.gate = (...a) => { look('gate'); return gate(...a) }
+            rsi.syncArms = () => { let r = sync(); look('sync'); return r }
+            beforeTakeover(rsi, () => { retirePx(rsi); seen = [] })
+            let ex = await rsi.explore()
+            assert.equal(ex.round, 1, '接續第 1 輪')
+            assert.ok(ex.nodes.every((n) => n.status === 'executed'))
+            assert.deepEqual(seen, gated ? [['sync', 'blocked', true], ['gate', 'blocked', true]] : [['sync', 'blocked', false]])
+        })
+    }
 
     it('R8 取號之後之終檢不放行 ⇒ 刪剛建之空輪夾而拋;刪不掉 ⇒ 錯誤附該夾之位置;兩次終檢皆在治理鎖內', async () => {
         for (let [name, stuck] of [['r8a', false], ['r8b', true]]) {

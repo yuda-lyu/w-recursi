@@ -364,12 +364,15 @@ describe('core/jsonl:原子寫檔(2026-09-24;某次實測重現之鎖外讀競�
         return fp
     }
     //錯誤:訊息全等、code 全等(不帶者無此鍵)、不帶 path 與 cause、印出者不含檔名
+    //系統錯誤只帶 code;輸入無效者不帶 code 而帶 reason(= 訊息去掉函數名之固定說明)
     let refused = (f, message, code) => {
+        let reason = (/^appendLine: (invalid [^]*)$/.exec(message) || [])[1]
         assert.throws(f, (e) => {
             assert.ok(e instanceof Error)
             assert.strictEqual(e.message, message)
-            assert.deepStrictEqual(Object.keys(e), code === undefined ? [] : ['code'], '只帶系統錯誤碼')
+            assert.deepStrictEqual(Object.keys(e), code !== undefined ? ['code'] : reason !== undefined ? ['reason'] : [], '只帶系統錯誤碼或無效之說明')
             assert.strictEqual(e.code, code)
+            assert.strictEqual(e.reason, reason)
             assert.ok(!('path' in e) && !('cause' in e))
             assert.ok(!util.inspect(e).includes('zzFILEzz'), util.inspect(e))
             return true

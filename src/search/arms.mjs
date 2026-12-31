@@ -402,7 +402,7 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
             return (childrenOf(spec, { ...opt, ops: only }) || []).filter((k) => ops.has(k.op))
         }
         //計畫項之載體名(origin.topic 'carrier'):有 origin.carrier(策略 v0 起)即以之為準;無者自 reason 形「載體 <名> 未入樹」「載體 <名>(附註) 未入樹」比對目錄內之載體名
-        //  名可含空白或括號 ⇒ 不自文字切出, 而以目錄之名逐一比對(名之後須為空白、左括號或結尾);互為前綴者取最長
+        //  名可含空白或括號 ⇒ 不自文字切出, 而以目錄之名逐一比對(名之後須為空白、半形或全形之左括號、或結尾);互為前綴者取最長
         let carrierNames = uniq(arms.flatMap(carriersOfArm))
         let carrierNameOf = (it) => {
             if (_get(it, 'origin.topic', null) !== 'carrier') { return null }
@@ -411,7 +411,7 @@ export let makeArms = ({ catalog = null, defaults = {}, registry = null, known =
             let s = String(it.reason || '')
             if (!s.startsWith(CARRIER_HEAD)) { return null }
             s = s.slice(CARRIER_HEAD.length)
-            return maxBy(carrierNames.filter((x) => s.startsWith(x) && /^(?:$|[\s((])/.test(s.slice(x.length))), size) ?? null
+            return maxBy(carrierNames.filter((x) => s.startsWith(x) && /^(?:$|[\s(\uff08])/.test(s.slice(x.length))), size) ?? null
         }
         let allowItem = (it) => {
             if (it.kindOf === 'expand') { return !!it.op && ops.has(it.op) }

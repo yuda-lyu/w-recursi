@@ -16,7 +16,7 @@ import isPlainObj from 'wsemi/src/isPlainObj.mjs'
  * @type {Object}
  */
 export const DOMAIN_KEYS = {
-    score: { type: 'function', required: true, doc: 'score(raw, node) → { S, ladder, flags:{ vetoed, … }, evaluator, … }:判讀層(可重算不重跑);ladder = 證據之序數階梯, **≥ 1 = 通過領域之第一道真偽**(引擎據以計 summary.ladderGe1、策略開發之停滯判定「連續兩輪無 ladder ≥ 1」;做夢之 targetLadder 由 cfg.dream 設);flags.vetoed = 否決(不入目標)' },
+    score: { type: 'function', required: true, doc: 'score(raw, node) → { S, ladder, flags:{ vetoed, … }, evaluator, … }:判讀層(可重算不重跑);ladder = 證據之序數階梯, **≥ 1 = 通過領域之第一道真偽**(引擎據以計 summary.ladderGe1、策略開發之停滯判定「連續兩輪無 ladder ≥ 1」;做夢之 targetLadder 由 cfg.dream 設);flags.vetoed = 否決(只供紀錄與顯示, 引擎不據以篩選;做夢之目標只看 ladder 是否達 targetLadder ⇒ 要使被否決者不入目標, 由領域把 ladder 給到低於 targetLadder)' },
     evaluator: { type: 'object', doc: "{ mode:'spawn', module, ctxOpt, protocol, costOf(job) } | { mode:'inProcess', evaluate, createContext, ctxOpt, protocol };costOf 供 runner 大者先派;同一次評估(evaluate 與其後之 meta)拋出之值帶 transient: true(嚴格比對)⇒ 暫時性失敗(非候選本身之問題, 如外部資源一時不可用):前緣結案不計重試" },
     evaluatorVersion: { type: ['number', 'string'], doc: '評估器版本(status 顯示)' },
     name: { type: 'string', doc: '領域名稱(資訊)' },
@@ -43,7 +43,7 @@ export const DOMAIN_KEYS = {
     normSpec: { type: 'function', doc: 'normSpec(spec) → spec:規格之正規形(轉折點提取之提案先正規化再判占用 / 去重 / validateSpec;未給時不正規化;2026-09-30)' },
     proposalBlock: { type: 'function', doc: 'proposalBlock(spec, ctx) → 擋下理由 | null:轉折點提取之三種提案(搬移 / 外推 / 交叉)共用之產生端守門(於 normSpec / 占用 / validateSpec 之後;ctx = { op, origin, byId, parent?, parents, kidOp? };擋下者入回傳之 blocked(by proposalBlock)、不入 seen;未給時逐字不變;2026-10-04 rsi r128 #1)' },
     turningParentOk: { type: 'function', doc: 'turningParentOk(view) → bool:轉折點提取之父 / 有效邊之子之領域條件(如只取 PIT 節點;2026-09-27)' },
-    costOf: { type: 'function', doc: 'costOf(spec) → 做夢重放之成本估算(未給時用預設)' },
+    costOf: { type: 'function', doc: 'costOf(node) → 做夢重放之成本估算(node 為樹上之節點, 設定在 node.spec;未給時取節點之 cost.replays;結果不是有限數者用預設成本);與 evaluator.costOf(job)(評估之派工次序)不同' },
     reportColumns: { type: 'array', doc: '[{ header, of(node) }]:輪次報告之欄' },
     reportExtra: { type: 'function', doc: 'reportExtra(nodes, plan, { items, getNode }) → [lines]:輪次報告之尾段;items = 本 session 實得之計畫項(kindOf / op / parentId / spec;含認領衝突之重計畫;2026-10-02 起, 無則 null), getNode(id) → 節點或 null' },
     indexExtra: { type: 'function', doc: 'indexExtra(node) → index 列之附加欄' },

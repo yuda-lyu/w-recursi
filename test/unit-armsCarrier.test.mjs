@@ -11,7 +11,7 @@ import { makeTmp } from './tools/tmpdir.mjs'
 //  Q2 循環依賴(兩臂互需、三臂成環、自己需自己、依賴環上之臂者)⇒ 全部不選並附原因;環外者不受影響
 //  Q3 依賴與封鎖、衝突並存:被拒者不算已同選
 //  N1 計畫項帶 origin.carrier ⇒ 以該欄位為準(名含空白、括號者亦對;與理由之文字無關)
-//  N2 無該欄位者:以目錄內之載體名比對理由之起首, 名之後須為空白、左括號或結尾;互為前綴取最長
+//  N2 無該欄位者:以目錄內之載體名比對理由之起首, 名之後須為空白、左括號(半形或全形)或結尾;互為前綴取最長
 //  N3 預設策略之載體項帶 origin.carrier;選臂後之 explore 對名含空白或互為前綴之載體只放行所選者
 describe('search/arms:依賴之反覆套用、循環依賴、載體名之判定', function () {
     this.timeout(60000)
@@ -77,11 +77,12 @@ describe('search/arms:依賴之反覆套用、循環依賴、載體名之判定'
         }
     })
 
-    it('N2 無該欄位 ⇒ 以理由之起首比對目錄之載體名;名之後須為空白、左括號或結尾, 取最長', () => {
+    it('N2 無該欄位 ⇒ 以理由之起首比對目錄之載體名;名之後須為空白、左括號(半形或全形)或結尾, 取最長', () => {
         let A = armsOf(carrierArms)
         let all = A.restrict(NAMES.map(idOf))
         let of = (reason, origin = { topic: 'carrier', operator: 'root' }) => all.armsOfItem({ kindOf: 'novelty', reason, origin })
-        for (let n of NAMES) { for (let tail of [' 未入樹', '(附註) 未入樹', '(附註)未入樹', '']) { assert.deepEqual(of(`載體 ${n}${tail}`), [idOf(n)], `${n}|${tail}`) } }
+        let wide = `${String.fromCharCode(0xFF08)}附註${String.fromCharCode(0xFF09)}` //全形括號
+        for (let n of NAMES) { for (let tail of [' 未入樹', '(附註) 未入樹', '(附註)未入樹', `${wide} 未入樹`, `${wide}未入樹`, '']) { assert.deepEqual(of(`載體 ${n}${tail}`), [idOf(n)], `${n}|${tail}`) } }
         for (let bad of ['載體 fa 未入樹', '載體 farx 未入樹', '載體 far-b 未入樹', '載體 unknown 未入樹', '另一 載體 far 未入樹', '載體', '載體 ', '']) { assert.deepEqual(of(bad), [], bad) }
         assert.deepEqual(of('載體 far 未入樹', { topic: 'frontier' }), [], '非載體項不以理由判定')
         //只選其一 ⇒ 互為前綴之他名不放行

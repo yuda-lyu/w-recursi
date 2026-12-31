@@ -296,18 +296,20 @@ export let checkExploreStart = (rsi, opt = {}) => { startChecksOf(rsi, opt) }
 
 //拋錯時釋放本輪之認領(由 makeExplore 呼叫):已認領而未入樹者 ⇒ stale(本行程仍存活 ⇒ 不釋放即恆為占用, 同一行程之下一輪永遠提不到);已入樹者不動
 //  節點檔已寫成本輪之結果而索引未寫(入樹途中失敗)⇒ 補寫索引而不改其狀態(已完成之結果不得遺失)
-//  記於 notes.stale(與 reclaimStale 同欄 ⇒ 重新認領或續跑接手時隨之清除);釋放本身失敗 ⇒ 標準錯誤一行, 原錯誤照拋
+//  記於 notes.stale(與 reclaimStale 同欄 ⇒ 重新認領或續跑接手時隨之清除)
+//  逐項各自處理:一項失敗不影響其餘;整批改狀態失敗 ⇒ 逐項再試一次。最後仍有失敗者 ⇒ 標準錯誤一行(列第一個錯誤碼), 原錯誤照拋
 let releaseClaims = (store, C, e) => {
     let ids = [...C.ids].filter((id) => !C.inTree.has(id))
     if (!ids.length) { return }
-    try {
-        let isDone = (id) => { let n = store.getNode(id); return !!n && n.round === C.round && [STATUS.EXECUTED, STATUS.ERROR, STATUS.REJECTED].includes(n.status) }
-        let done = ids.filter(isDone)
-        for (let id of done) { store.updateNode(id, () => {}) }
-        let rest = ids.filter((id) => !done.includes(id))
-        if (rest.length) { store.setStatus(rest, STATUS.STALE, { notes: { stale: { was: STATUS.PLANNED, at: nowIso(), error: `${C.why || '輪次中途失敗'}:${String((e && e.message) || e).slice(0, 200)}` } } }) }
-    }
-    catch (e2) { try { fs.writeSync(2, `[w-recursi] 本輪之認領未能釋放(${(e2 && (e2.code || e2.name)) || 'Error'});本行程結束後由 reclaimStale 回收\n`) } catch (e3) {} }
+    let isDone = (id) => { let n = store.getNode(id); return !!n && n.round === C.round && [STATUS.EXECUTED, STATUS.ERROR, STATUS.REJECTED].includes(n.status) }
+    let notes = { stale: { was: STATUS.PLANNED, at: nowIso(), error: `${C.why || '輪次中途失敗'}:${String((e && e.message) || e).slice(0, 200)}` } }
+    let release = (x) => store.setStatus(x, STATUS.STALE, { notes })
+    let errs = [], rest = []
+    let each = (list, fn) => { for (let id of list) { try { fn(id) } catch (e2) { errs.push(e2) } } }
+    each(ids, (id) => { if (isDone(id)) { store.updateNode(id, () => {}) } else { rest.push(id) } })
+    if (rest.length) { try { release(rest) } catch (e2) { each(rest, release) } }
+    if (!errs.length) { return }
+    try { fs.writeSync(2, `[w-recursi] 本輪之認領未能釋放(${(errs[0] && (errs[0].code || errs[0].name)) || 'Error'});本行程結束後由 reclaimStale 回收\n`) } catch (e3) {}
 }
 /**
  * 一輪探索工廠(createRsi 以之組 rsi.explore):回收遺留認領 → 轉折點提取 → 策略出計畫 → 驗證 / 閘門 → 認領(鎖內,他 session 已領者跳過並重計畫)→ 平行評估 → 入樹 → 前緣結案 → 報告。選臂(opt.useArms 或 cfg.arms.use)被拒 ⇒ 於取輪號前拋 RSI_ARMS_REJECTED,不開輪;cfg.governance.requireReview 為真而有逾期待審之提案 ⇒ 於取輪號前拋 RSI_GOVERNANCE_PENDING(乾跑與 opt.ackPending 不擋;輪號取實際要跑之輪,接續未完成之輪者為該輪)。乾跑(opt.dry)不建任何夾或檔;狀態根不存在時以起始策略計算。認領之後拋錯 ⇒ 未入樹之認領釋放為 stale(已入樹者保留),同一行程之下一次 explore 可重提或續跑
@@ -351,7 +353,7 @@ let exploreOnce = async (rsi, opt, hbBox) => {
     //布林選項、選臂、治理之把關:先於任何寫入
     let { O, arms, pickArms, gateOn, gateAt } = startChecksOf(rsi, opt)
     let { useArms, armsReopen, R } = arms
-    //取輪號之前再比對一次擴充檔(起跑後、取號前完成之審定 ⇒ 重載並重驗選臂;被拒 ⇒ 不開輪)
+    //接手既有之輪與取輪號之前各再比對一次擴充檔(起跑後完成之審定 ⇒ 重載並重驗選臂;被拒 ⇒ 不接手、不開輪)
     let resyncArms = () => { if (isFunction(rsi.syncArms) && rsi.syncArms()) { ({ useArms, armsReopen, R } = pickArms()) } }
     //計畫項 ⇒ 所屬之臂 id(有目錄時才記;無目錄 ⇒ [] 不寫 ⇒ plan.json 與節點之 origin 與改前逐字同)
     let armsOfItem = (it) => (!rsi.arms.size ? [] : R ? R.armsOfItem(it) : (it.op ? rsi.arms.armsOfOp(it.op) : []))
@@ -360,11 +362,12 @@ let exploreOnce = async (rsi, opt, hbBox) => {
     //輪內續跑(2026-12-11;cfg.resume === true 才進入;opt.resume === false 單次關閉;乾跑不接續;邏輯在 loop/resume.mjs):末輪已開而未完成(resumableRoundOf)⇒ 接手其未完成之計畫項(同輪號、同計畫項、同 id;不重出計畫)
     //  接手於樹鎖內:先判該輪未結束、心跳未存活並登記本程序為持有者(心跳檔), 再逐項 CAS(認領者已死或已回收為 stale 者);任一項之認領者存活 ⇒ 不接手(兩個行程不會同跑一輪)
     //  未接手 ⇒ 心跳與認領皆已死之舊開著之輪先結案(summary 帶 abandoned)再開新輪;opt.expectRound 給了而未接手該輪 ⇒ 拋 RSI_ROUND_MISMATCH(未開新輪)
-    //  把關開啟時:以所接手之輪號之終檢與接手於同一 governance 鎖內, 先於登記為持有者(被拒 ⇒ 未登記、未寫任何檔);
+    //  擴充檔之再比對(與取號之前相同;未啟用把關者亦做)先於登記為持有者(選臂被拒 ⇒ 未登記、未寫任何檔)
+    //  把關開啟時:擴充檔之再比對、以所接手之輪號之終檢與接手於同一 governance 鎖內, 皆先於登記為持有者(被拒 ⇒ 未登記、未寫任何檔);
     //    早檢時可接續而接手不成(他 session 先接手)⇒ 將開新輪, 以下一號再問, 先於回收認領等寫入
     let ss = makeRoundResume(rsi, O)
     let resumeOn = ss.on
-    let RS = ss.start(gateOn ? { check: gateAt, within: govLock } : {})
+    let RS = ss.start({ check: (round) => { resyncArms(); if (gateOn) { gateAt(round) } }, ...(gateOn ? { within: govLock } : {}) })
     let C = hbBox.claims //本輪之認領(拋錯時由 makeExplore 釋放未入樹者)
     if (RS) { hbBox.hb = RS.hb; ss.bind(RS.fd, RS.round, hbBox); C.round = RS.round; C.ids = new Set(RS.claimedIds) } //接手時已於樹鎖內起心跳(登記持有者);其後拋錯 ⇒ 由 makeExplore 停心跳、撤登記
     else if (gateOn) { gateAt(peekRound(paths)) }
@@ -417,8 +420,8 @@ let exploreOnce = async (rsi, opt, hbBox) => {
         let viewObj = { round, nodes: nodesView, frontier }
         let exErr = []
         let ctx = rsi.makeCtx(new Set(occupied), nodesView, nodesAll, { useArms }) //譜系(第三參數)用全樹視圖(含別名;與轉折點提取之 byId 同一全集);useArms ⇒ 算子 / 載體限所選臂
-        //策略拿到之視圖、前緣、預算、載體與本輪已認領之臂皆為副本:策略改寫其所得之物件不影響引擎之後續判定與領域物件(blockedChildren 為引擎收集用, 維持同一陣列)
-        let plan = pol.fn({ round, nodes: cloneData(nodesView), frontier: cloneData(frontier) }, { ...budgetObj }, { ...ctx, carriers: cloneData(ctx.carriers), roundPlanned: cloneData(roundPlanned) })
+        //策略拿到之視圖、前緣、預算、載體、所選之臂與本輪已認領之臂皆為副本:策略改寫其所得之物件不影響引擎之後續判定與領域物件(executed 為每次出計畫另建之集合;blockedChildren 為引擎收集用, 維持同一陣列)
+        let plan = pol.fn({ round, nodes: cloneData(nodesView), frontier: cloneData(frontier) }, { ...budgetObj }, { ...ctx, carriers: cloneData(ctx.carriers), useArms: cloneData(ctx.useArms), roundPlanned: cloneData(roundPlanned) })
         let bad = planErrorOf(plan)
         if (bad) { throw new Error(`explore: ${bad}`) }
         plan.policy = pol.meta

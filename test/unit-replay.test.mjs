@@ -36,6 +36,23 @@ describe('sim/replay:夢境模擬器與單調接受', function () {
         assert(_.every(r.targets, (v) => v !== null && v > 0))
         assert.equal(r.J, _.round(r.bestS - r.cost / 1000 + 2, 4))
     })
+    it('做夢之目標只看 ladder 是否達 targetLadder:flags.vetoed 不影響;ladder 低於 targetLadder 者不入目標', () => {
+        let N = (id, round, ladder, vetoed) => ({ id, status: 'executed', round, spec: { x: round }, score: { S: 10, ladder, flags: { vetoed } }, cost: { replays: 10 } })
+        let bare = { viewOf: (n) => n, aliasOf: () => new Map(), makeCtx: (executed) => ({ executed }) }
+        let count = (...rows) => evaluatePolicy(() => ({ expand: [], novelty: [] }), rows, bare, { rounds: 1, arms: 1, targetLadder: 3 }).nTargets
+        assert.strictEqual(count(N('a', 1, 3, true), N('b', 2, 1, false)), 1)
+        assert.strictEqual(count(N('a', 1, 3, false), N('b', 2, 1, false)), 1)
+        assert.strictEqual(count(N('a', 1, 2, true), N('b', 2, 1, false)), 0)
+    })
+    it('成本估算之鉤子收節點(設定在 node.spec);結果不是有限數 ⇒ 用預設成本', () => {
+        let exec = nodes.filter((n) => n.status === 'executed')
+        let greedy = () => ({ expand: exec.map((n) => ({ parentId: 'root', op: 'g', spec: n.spec, specHash: n.specHash })), novelty: [] })
+        let run = (costOf) => simulate(greedy, nodes, { ...env, costOf }, { rounds: 1, arms: exec.length, defaultReplays: 7 }).cost
+        let got = new Set()
+        assert.strictEqual(run((n) => { got.add(n.id); return n.spec.kind ? 2 : NaN }), exec.length * 2)
+        assert.deepStrictEqual([...got].sort(), exec.map((n) => n.id).sort())
+        assert.strictEqual(run(() => NaN), exec.length * 7)
+    })
     it('未知規格只扣預設成本不揭露', () => {
         let unknownPol = () => ({ expand: [{ parentId: 'root', op: 'u', spec: { kind: 'point', x: 19, y: 19 } }], novelty: [] })
         let r = simulate(unknownPol, nodes, env, { rounds: 2, arms: 4, defaultReplays: 7 })

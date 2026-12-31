@@ -6,6 +6,7 @@ import { createRsi, loadPolicyFile, evaluatePolicy, simulate, specHash } from '.
 import { planErrorOf, scoreErrorOf } from '../src/sim/replay.mjs'
 import { readJsonl } from '../src/core/jsonl.mjs'
 import * as toy from './tools/toy.mjs'
+import { CATALOG } from './tools/toyArms.mjs'
 import { makeTmp, FD_PACK } from './tools/tmpdir.mjs'
 
 
@@ -13,7 +14,7 @@ import { makeTmp, FD_PACK } from './tools/tmpdir.mjs'
 //  P1 候選回傳非計畫物件(null、字串、陣列、expand 非陣列)或拋錯 ⇒ 該列記原因、不升版;dream 與 auto 不失敗, 其他候選照評
 //  P2 當前策略評分失敗 ⇒ 做夢不失敗, 該列記原因, 不因此判為飽和;合格之候選可升版
 //  P3 explore 之策略回傳非計畫物件 ⇒ 拋固定訊息, 不留認領
-//  P4 策略就地改寫其所得之節點、規格、預算、載體 ⇒ 引擎之節點、後續評分與領域物件皆不變
+//  P4 策略就地改寫其所得之節點、規格、預算、載體、所選之臂 ⇒ 引擎之節點、後續評分、紀錄與領域物件皆不變
 //  L1 內容不變者沿用同一模組:連載同一檔 200 次, 頂層只執行一次而函數為同一個
 //  L2 改本檔之內容 ⇒ 得新函數;改其相對匯入之檔(含隔一層者)⇒ 亦得新內容;改回原內容 ⇒ 沿用先前之模組
 //  L3 閉包內互相匯入(環)照常;同名而內容不同之兩處策略檔互不混用;非策略之匯入照原樣(同一模組實例)
@@ -40,6 +41,8 @@ describe('sim/dream:評分失敗、策略所得為副本、策略模組之沿用
         'none.mjs': ['export default () => {}', RE_NOPLAN],
         'async.mjs': ['export default async () => ({ expand: [], novelty: [] })', /^策略回傳 Promise/],
         'expand.mjs': ['export default () => ({ expand: 5, novelty: [] })', /^計畫之 expand 須為物件之陣列$/],
+        'zero.mjs': ['export default () => ({ expand: 0, novelty: [] })', /^計畫之 expand 須為物件之陣列$/],
+        'hole.mjs': ['export default () => ({ expand: [], novelty: new Array(1) })', /^計畫之 novelty 須為物件之陣列$/],
         'throw.mjs': ["export default () => { throw new Error('boom') }", /^boom$/],
     }
 
@@ -115,6 +118,15 @@ describe('sim/dream:評分失敗、策略所得為副本、策略模組之沿用
         for (let ok of [{}, { expand: [] }, { expand: null, novelty: undefined }]) { assert.equal(planErrorOf(ok), null) }
     })
 
+    it('P3 計畫之 expand、novelty、global:給了而非 null 者須為陣列且元素皆為一般物件', () => {
+        class Item {}
+        let bads = [0, false, '', NaN, true, 5, 'x', {}, () => [], [0], [null], [undefined], ['x'], [[]], [() => ({})], [new Map()], [new Date(0)], [new Item()], [{}, []], new Array(1)]
+        for (let k of ['expand', 'novelty', 'global']) {
+            for (let [i, v] of bads.entries()) { assert.equal(planErrorOf({ [k]: v }), `計畫之 ${k} 須為物件之陣列`, `${k} 第 ${i} 筆`) }
+            for (let v of [undefined, null, [], [{}], [{ spec: 1 }, Object.create(null)]]) { assert.equal(planErrorOf({ [k]: v }), null) }
+        }
+    })
+
     it('P4 評分:策略就地改寫節點視圖、規格與預算 ⇒ 樹上節點不變, 分數同不改寫者', async () => {
         let rsi = mk('p4')
         for (let i = 0; i < 3; i++) { await rsi.explore() }
@@ -162,6 +174,24 @@ describe('sim/dream:評分失敗、策略所得為副本、策略模組之沿用
         assert.equal(JSON.stringify(carriers), text)
         let rows = (r) => r.store.listIndex().map((x) => [x.id, x.parent, x.status, x.S])
         assert.deepEqual(rows(rsi), rows(ref), '與不改寫者之樹相同')
+    })
+
+    it('P4 explore:策略改寫所得之 ctx.useArms ⇒ 回傳值、plan.json、摘要與節點所記之臂不變;未選臂者仍得 null', async () => {
+        let rsi = mk('p4e', {}, { arms: { catalog: CATALOG } })
+        let load = rsi.loadPolicy, seen = []
+        rsi.loadPolicy = async (o) => {
+            let p = await load(o)
+            return { ...p, fn: (view, budget, ctx) => { seen.push(structuredClone(ctx.useArms)); let plan = p.fn(view, budget, ctx); if (ctx.useArms) { ctx.useArms.length = 0 } return plan } }
+        }
+        let ex = await rsi.explore({ useArms: ['far'] })
+        assert.deepEqual(seen, [['far']])
+        assert.ok(ex.nodes.length > 0)
+        let plan = JSON.parse(fs.readFileSync(path.join(ex.fd, 'plan.json'), 'utf8'))
+        assert.deepEqual([ex.useArms, plan.useArms, ex.summary.useArms], [['far'], ['far'], ['far']])
+        for (let n of ex.nodes) { assert.deepEqual(n.origin.arms, ['far']) }
+        seen = []
+        assert.equal((await rsi.explore()).useArms ?? null, null)
+        assert.equal(seen[0] ?? null, null)
     })
 
     it('P4 explore:策略先改寫節點視圖再取子臂 ⇒ 領域之擋下鉤子所見之父與譜系仍為原值', async () => {

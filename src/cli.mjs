@@ -35,7 +35,7 @@ let { values: V, mode: MODE } = parseCli(process.argv.slice(2), {
     options: {
         config: { type: 'str', desc: '設定檔(必填)' },
         arms: { type: 'int', min: 1, max: 64 }, novelty: { type: 'int', min: 0, max: 64 }, workers: { type: 'int', min: 1, max: 64 }, dry: { type: 'flag' }, by: { type: 'str' },
-        accept: { type: 'flag' }, 'no-dream': { type: 'flag' }, rounds: { type: 'int', min: 1, max: 100 }, push: { type: 'flag' }, 'stale-ms': { type: 'int', min: 0 },
+        accept: { type: 'flag' }, 'no-dream': { type: 'flag' }, rounds: { type: 'int', min: 1, max: 100 }, push: { type: 'flag' }, 'stale-ms': { type: 'int', min: 0, desc: '--mode reclaim:沒有行程編號之舊認領逾此毫秒數才回收(未給 ⇒ cfg.claims.staleMs);認領者之行程存活者一律不回收' },
         node: { type: 'str' }, ref: { type: 'str' }, note: { type: 'str' },
         set: { type: 'list', desc: '證據鍵值 k=v(逗號分隔多組;值 true / false / 數值 / 字串:整數寫法轉為數字後值不變者〔無前導零且在安全整數範圍〕與小數寫法為數值, 其餘〔如 0012、20 位整數〕照字串保留;cfg.evidenceKeys 有宣告時只收所列之鍵;2026-10-01)' },
         mech: { type: 'bool', desc: '(別名)= --set mech=…' }, usability: { type: 'bool', desc: '(別名)= --set usability=…' }, btcOK: { type: 'bool', desc: '(別名)= --set btcOK=…' },

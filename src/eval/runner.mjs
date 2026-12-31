@@ -240,9 +240,14 @@ export let runJobs = async (jobs, opt = {}) => {
     //tag 為寫入與(keepDir false 時)刪除之目標:須嚴格位於 jobs 夾之下層, 否則於任何寫檔之前拋錯(原:'' ⇒ 工作夾即 jobs 夾本身, commit 刪掉全部 tag 夾;'..' ⇒ 刪掉 tmp 夾)
     if (!isestr(O.tag) || !isPathInside(fdJobs, path.join(fdJobs, O.tag), { path })) { throw new Error('invalid opt.tag: must be a non-empty string naming a folder inside the jobs folder') }
     let fd = path.join(fdJobs, O.tag)
-    //傳給 worker 之引數先序列化:無法以 JSON 表示(循環參照等)⇒ 於此拒, 先於任何寫入與取槽
-    let argCtx = JSON.stringify(O.ctxOpt || {})
-    let argProtocol = JSON.stringify(O.protocol || {})
+    //傳給 worker 之引數先序列化:無法以 JSON 表示 ⇒ 於此拒, 先於任何寫入與取槽(循環參照等由 JSON.stringify 拋錯;函數、Symbol 等不拋而得 undefined)
+    let argOf = (k) => {
+        let s = JSON.stringify(O[k] || {})
+        if (s === undefined) { throw new TypeError(`invalid opt.${k}: must be a value that can be written as JSON`) }
+        return s
+    }
+    let argCtx = argOf('ctxOpt')
+    let argProtocol = argOf('protocol')
     let clean = O.keepDir === false
     let tagLock = tagLockOf(fdJobs, O.tag)
     let marker = clean ? `.active_${process.pid}_${Math.random().toString(36).slice(2, 10)}` : null
@@ -258,9 +263,10 @@ export let runJobs = async (jobs, opt = {}) => {
     let keyOf = (j) => jobKey(j, O.protocol)
     let keyById = new Map(jobs.map((j) => [j.id, keyOf(j)]))
     let outFiles = () => fs.readdirSync(fd).filter((f) => /^out_w\d+\.jsonl$/.test(f)).sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0])).map((f) => path.join(fd, f))
-    let readRows = (fps = outFiles()) => {
+    //from:只讀該位元組位置起之列(預設自檔首)
+    let readRows = (fps = outFiles(), from = 0) => {
         let rows = []
-        for (let fp of fps.filter((x) => fs.existsSync(x))) { for (let l of fs.readFileSync(fp, 'utf8').split(/\r?\n/).filter(Boolean)) { try { rows.push(JSON.parse(l)) } catch (e) {} } }
+        for (let fp of fps.filter((x) => fs.existsSync(x))) { for (let l of fs.readFileSync(fp).subarray(from).toString('utf8').split(/\r?\n/).filter(Boolean)) { try { rows.push(JSON.parse(l)) } catch (e) {} } }
         return rows
     }
     let results = new Map(), rs = [], spawned = 0
@@ -286,16 +292,20 @@ export let runJobs = async (jobs, opt = {}) => {
             //第 k 件之認領者(worker 序;未認領或未留歸屬 ⇒ null)
             let ownerOf = (k) => { try { let m = fs.readdirSync(path.join(fdClaims, String(k))).map((f) => f.match(/^out_w(\d+)\.jsonl$/)).find(Boolean); return m ? Number(m[1]) : null } catch (e) { return null } }
             lostWhyOf = (key) => { let i = ownerOf(sorted.findIndex((j) => keyById.get(j.id) === key)); let r = rs.find((x) => x.i === i); return r ? r.why : null }
+            //各 worker 之 out 檔於其啟動前之位元組數:同 tag 前次呼叫留下之列(retryFailed 時含同鍵之失敗列)不算本次之結果
+            let outFrom = []
+            let sizeOf = (fp) => { try { return fs.statSync(fp).size } catch (e) { return 0 } }
             //worker i 認領過之件數, 及其中未寫出結果者之件數
             let claimsOf = (i) => {
                 let mine = sorted.filter((j, k) => ownerOf(k) === i).map((j) => keyById.get(j.id))
-                let has = new Set(readRows([path.join(fd, `out_w${i}.jsonl`)]).map((r) => r.key))
+                let has = new Set(readRows([path.join(fd, `out_w${i}.jsonl`)], outFrom[i]).map((r) => r.key))
                 return { n: mine.length, nLost: mine.filter((k) => !has.has(k)).length }
             }
             let spawnWorker = (handle) => {
                 let i = spawned++
                 let fpOut = path.join(fd, `out_w${i}.jsonl`)
                 let fpLog = path.join(fd, `w${i}.log`)
+                outFrom[i] = sizeOf(fpOut)
                 let log = null, ended = false, settle = null
                 live++
                 //worker 之結束只處理一次(error 與 exit 皆可能來, 先到者為準):關日誌 → 補起, 或釋放自己那一格槽位 → 了結

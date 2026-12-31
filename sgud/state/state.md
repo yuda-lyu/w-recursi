@@ -1,4 +1,4 @@
-# 現況(w-recursi)— 2026-12-29
+# 現況(w-recursi)— 2026-12-31
 
 > 只記現況,不寫過程(過程在 `../exp/`)。接續工作先讀本檔;完成一項功能或結束一輪工作即更新。
 > **路徑基準**:原始碼在 `src/`,下文檔案路徑除已標 `src/`、`test/`、`toolg/` 者外皆相對 `src/`。
@@ -8,7 +8,7 @@
 - 套件名 `w-recursi`:通用遞迴自我改進(RSI)迴圈,領域無關(領域以依賴注入接上)。`package.json` 之 `version` 設 1.0.0(首發版號由發布流程升為 1.0.1);`main` 指 `dist/w-recursi.umd.js`(來源 `src/WRecursi.mjs`,預設匯出 index 之全部 API + `protocol` 一組)。
 - 依賴:`wsemi` ^1.9.127(其要求 Node.js 24 以上;`src/` 只引用二十八個單檔,集合以 `unit-package` ② 為準;2026-12-29 增 `wsemi/src/cloneData.mjs`〔策略所得之副本;REC-08〕、`isbol.mjs`〔布林選項;REC-25〕、`setOwnKey.mjs`〔外來鍵之寫入;REC-26〕、`timeTZ2ms.mjs`〔改版時刻;REC-25〕;2026-12-25 增 `wsemi/src/strOneline.mjs`、`mdTable.mjs`、`mdQuote.mjs`、`mdGetSections.mjs`〔報告、選單、請求文、提案清單之 Markdown;REC-27〕、`fsAppendLine.mjs`、`chkFsResult.mjs`〔`core/jsonl.mjs` 之 `appendLine`;REC-02〕;2026-12-24 增 `wsemi/src/fsIsSameFile.mjs`〔進入點判定〕、`wsemi/src/fsReadJson.mjs`〔`--args-file` 之讀取〕,皆在 `core/cli.mjs`,與 `wsemi/src/fsIsFile.mjs`〔`cli.mjs` 之 `--config` 之檔之有無〕;2026-12-21 增 `wsemi/src/delay.mjs`〔`core/lock.mjs`、`core/jsonl.mjs` 之同步等待,`useSync: true`〕,`execProcessListSync` 改為 `execProcessList` 之同步模式;2026-12-20 增 `wsemi/src/isFileName.mjs`〔`core/optNum.mjs` 之單一檔名片段判定〕、`wsemi/src/getOptReader.mjs`〔`core/optNum.mjs` 之 `readerOf`〕、`wsemi/src/isstr.mjs`、`wsemi/src/isfun.mjs`〔字串 / 函式判定〕;2026-12-19 增 `wsemi/src/isestr.mjs`、`wsemi/src/fsDeleteFolderSafe.mjs`〔REC-25,`eval/runner.mjs`、`search/arms.mjs`〕;2026-12-12 增 `wsemi/src/genID.mjs`〔續跑之 job tag 與加派請求檔名之亂碼〕、`wsemi/src/execProcessListSync.mjs`〔認領與心跳之 pid 重用判定〕,皆在 `loop/resume.mjs`,REC-24;其餘六個:`wsemi/src/getTrace.mjs`〔2026-11-14,`core/jsonl.mjs` 之觀察回調〕、`wsemi/src/iseint.mjs`〔2026-11-16,`tree/store.mjs` 之 `maxTransient` 正整數判定,2026-12-07 另用於 `core/cli.mjs` 之 `int` 旗標〕、`wsemi/src/isPathInside.mjs`〔2026-11-30,`core/writeRoot.mjs` 之寫域守門與 `cli.mjs` 之 `--out` 守門;REC-22〕,及 2026-12-07 新增(REC-23)之 `wsemi/src/isPidAlive.mjs`〔`core/proc.mjs` 之行程存活判定〕、`wsemi/src/isenum.mjs`〔`core/jsonl.mjs`、`core/cli.mjs`、`loop/auto.mjs`、`loop/generation.mjs`、`eval/runner.mjs` 之有效數字判定〕、`wsemi/src/isPlainObj.mjs`〔`core/cli.mjs` 之 `--args-file` 內容判定〕;`src/` 所用之 `lodash-es` 由其依賴帶入,故不另宣告);devDependencies:`w-package-tools`(`toolg/`;mocha 隨之安裝)。
 - 被誰用:使用端專案以路徑深層匯入 `w-recursi/src/index.mjs`、`w-recursi/src/protocol.mjs`、`w-recursi/src/search/arms.mjs` 等(套件不設 `exports`;需求出處使用端 Gitea #95),另有大量封存腳本經轉發檔引用 `src/**` 全部檔案;`test/` 隨 npm 包發布(使用端以此夾之 mocha 測試守門),`test/tools/toy.mjs`、`toyArms.mjs` 亦被深層匯入。
-- 發布狀態:`package.json` 之版本 1.0.73;2026-12-29 之改動晚於 1.0.73。下文與〈功能〉表中標「未提交、未發布」之較早各條皆為當時之紀錄,今已在版控內;發布與推送由主控(opensrcOper)處理。
+- 發布狀態:`package.json` 之版本 1.0.74;2026-12-31 之改動晚於 1.0.74。下文與〈功能〉表中標「未提交、未發布」之較早各條皆為當時之紀錄,今已在版控內;發布與推送由主控(opensrcOper)處理。
 - 2026-11-10(使用端 Gitea #127):`eval/runner.mjs` 之 worker `spawn` 補 `windowsHide: true`,`test/` 內起子行程之呼叫同補(REC-20);`runJobs` 介面與其他行為未變。
 - 2026-11-14:①治理(使用端 Gitea #138;新檔 `src/search/governance.mjs`,REC-21):提案帳、主控審定、臂目錄以擴充演進、起跑之把關、收件匣與 CLI `proposals` / `decide` / `--ack-pending`;審定之提交點為擴充檔(中斷後補記)、他實例起跑即重載(`rsi.syncArms`)、把關之終檢與取號同鎖、試建時核對 `cfg.arms.use`;未用治理者逐字不變(改前改後對拍 0 差異)。②原子寫不再退回直接覆寫(第 429 項;REC-02):改名重試用盡即拋 `ERSI_ATOMIC_RENAME`,`atomicStats.fallbacks` 改為 `giveUps`,`writeFileAtomic` 增 `opt.retryMs` / `opt.onTrace`、拋錯前盡力刪暫存檔(刪不掉 ⇒ `tmpLeft`);`withLock` 之建鎖夾 EPERM / EACCES / EBUSY 視同被占用、死鎖夾刪不掉時亦依逾時拋錯(REC-01)。
 - 2026-11-14(使用端 Gitea #144,治理之五項不足 + 排程第 456 項):①停用之臂、修訂了 `selectable` / `status` 之臂納入 `lenientIdsOf`,本就不可選之 lenient 臂之未登錄落成名不報錯不警告,寬鬆另以「名」為單位(`lenientNamesOf`:共用落成名之他臂同此)⇒ 「由生效目錄之可選臂推導算子」之領域停用某臂後之下一次組裝不再拋錯;②修訂之 patch 以 `null` 刪除非必填鍵(必填欄拒)、`undefined` 視同未給、寫入擴充檔之項須為純資料;③`realize` 之 `{id}` 由引擎代換為鎖內配出之 id(API 與 CLI);④`lenientIdsOf` 自 `index.mjs` 匯出(另新增匯出 `lenientNamesOf`);⑤匯入介面未實作(主控初判,見缺口);第 456 項:`withLock` 之持有者檔為持有之憑證(改名取得後核對,回收於同一鎖夾接手、不刪夾;回收途徑寫入後確認無他方進行中之取得、否則撤回;釋放持有者檔不在即不刪)。外審(Argon 兩輪)所提之 `cfg.arms.use` 收嚴、`undefined`、補記沿用 id、`nextArmId` 不重複亦已修。`extensions.json` 之格式不變(新增:revise 之 patch 可含 `null` 值),既有狀態根可續用;鎖夾之 `owner` 格式不變,另有暫時之 `owner.dead-*` / `owner.rel-*`(皆在鎖夾內)。
@@ -20,6 +20,12 @@
 - 2026-12-19(第 1389 項續;1.0.63 起):寫入 / 刪除位置之路徑鍵給了而無效即拒(`strictPathOr`;`runJobs`、`reclaimJobDirs`、`createRsi` / `checkCfg`、`makePaths`、`withLock`);`clearGenRequest` 只有 `opt` 整個未給才清除任何標記,給物件只清 `round` / `seen` 所選者、未知鍵拒(REC-25);`dist/` 未重建。下游盤查:唯一下游不呼叫 `clearGenRequest`、`runJobs`、`reclaimJobDirs`、`withLock`,其 `createRsi` 只傳字串之 `root`、不傳 `tmpDir` / `runner`,`makePaths` 只給 `root`。
 - 2026-12-20(晚於 1.0.63):由呼叫端給、組成將被建立或刪除路徑之名稱 / 片段須為單一檔名片段(`withLock` 之 `opt.name`、節點 id 之寫入站點;原 `name` 含 `..` 時鎖夾落在 `dir` 之外,過期回收刪掉他處之夾);`putNode` 缺 id 改為先拋再建夾(REC-25;`core/optNum.mjs` 之 `strictChildPath`;README〈Breaking changes〉);`dist/` 未重建。下游盤查:唯一下游不呼叫 `withLock`、`store` 之寫入方法。
 - 2026-12-20(晚於 1.0.65,第 1397 項):①時機鍵與其節之嚴格讀取改用 wsemi `getOptReader(…, { name })`(`core/optNum.mjs` 之 `readerOf`,自寫之 `strictNumOr` / `strictObjOr` 移除;訊息逐字不變;上列 2026-12-19 兩條所稱之 `strictNumOr` / `strictObjOr` 即今之 `readerOf(…).strictNum` / `readerOf`);②寫域守門與 CLI `--out` 守門之實體位置判定改用 wsemi `isPathInside` 之 `real` 模式,**實體位置讀不到(懸空之連結、權限等)由放行改拒**(REC-13、REC-22;README〈Breaking changes〉);③`typeof` 之字串 / 函式判定改 wsemi `isstr` / `isfun`。`dist/` 未重建(發布時由發布流程重產)。
+- 2026-12-31(fd1939;晚於 1.0.74;README〈Breaking changes〉;`dist/` 未重建):
+  - 接手開著之輪之前,與開新輪同樣先重讀臂目錄並重新選臂,有治理者於治理鎖內(REC-21、24);釋放認領逐項各自處理(REC-24)。
+  - 補起之判定只認該 worker 啟動後所寫之列;無法寫成 JSON 之 `ctxOpt`、`protocol` 於建夾與取槽之前拒絕(REC-12)。
+  - 布林選項只認自有鍵,`turning` 之 `push` 納入;`status` 之 `top` 無效值採 8;節點 id 之假值為同一訊息(REC-25)。
+  - 計畫之三個陣列欄位以「給了而非 `null`」判定,元素須為一般物件;`ctx.useArms` 為副本(REC-08);載體名之後可為全形左括號(REC-15)。
+  - 文件改為與程式相符:`costOf(node)`、`flags.vetoed`、認領之回收條件、輪內做夢只評當前策略、`cfg.beforeWrite` 只由命令列呼叫。
 - 2026-12-29(rc1766;晚於 1.0.73;README〈Breaking changes〉;`dist/` 未重建):
   - 失敗之處置:worker 起不來或中途崩潰(REC-12)、認領後任一處拋錯(REC-24〈中途拋錯〉)、策略評分失敗(REC-09)、毀損之策略開發請求標記(REC-25),皆不懸置、不留遺留認領、不中斷後續輪。
   - 輸入之檢查:布林選項、節點 id、領域物件及其物件鍵、目錄層表(REC-25、03、07、15);`--set` 之整數(REC-14)。
@@ -28,7 +34,7 @@
   - 轉折點與臂:差異以路徑各段為準、來源父亦須合父條件、`transferBlock` 之詢問時點(REC-17)、依賴鏈與循環依賴、載體名(REC-15)。
 - 2026-12-25(rc1592;晚於 1.0.70;README〈Breaking changes〉;`dist/` 未重建):
   - Markdown 之單行列、表格、引用、切章改用 wsemi 共用函數,自寫之 `mdLine`、`mdCell` 移除;生成請求文、鉤子失敗列、升版紀錄一併納入(REC-27)。
-  - `appendLine` 改為 wsemi `fsAppendLine` 之包裝:一次一列、自動建上層資料夾、錯誤只帶 `code`(REC-02)。
+  - `appendLine` 改為 wsemi `fsAppendLine` 之包裝:一次一列、自動建上層資料夾、系統錯誤只帶 `code`,輸入無效者只帶 `reason`(REC-02)。
   - 套件自寫之紀錄檔(`policies/scores.jsonl`、`policies/changelog.md`、`tree/lore.jsonl`、worker 之 `out_w<i>.jsonl`)經 `appendLineNamed`、`appendJsonlNamed` 附寫,寫不進時訊息指名該檔並保留 `code`;升版紀錄者另註明新版策略已生效(REC-02)。
   - 槽位命令列移至新檔 `core/slotsCli.mjs`,`core/slots.mjs` 只留函數(REC-14、19)。
   - `parseCli` 之同一選項只可給一次(REC-14);`clearGenRequest` 之未知鍵改由 `getOptReader` 判(REC-25)。
@@ -53,6 +59,7 @@
 
 | 日期 | 項 | 結果 |
 |---|---|---|
+| 2026-12-31 | 接手前重讀臂目錄、逐項釋放認領、補起判定、布林選項只認自有鍵、計畫檢查(fd1939;晚於 1.0.74)後全套(`npm test`,經測試鎖) | 811 通過／0 失敗(61 檔);新增與改寫之案對改前之 `src` 18 紅;逐項改回 17 項皆轉紅;機械變異 316 項:首輪殺 225,補案後再殺 83,其餘 8 項判為等價 |
 | 2026-12-29 | worker 起不來與中途崩潰、輪次中途失敗之釋放認領、策略所得為副本與內容不變只載入一次、乾跑與被拒不留檔、節點 id 與布林選項給錯即拒(晚於 1.0.73)後全套(`npm test`,經測試鎖) | 791 通過／0 失敗／0 待決;新增 90 案對改前之 `src` 75 紅(其餘 15 案為對照);逐項改回 46 項皆轉紅;新舊對拍(六輪探索、轉折、做夢、自動、續跑、子行程評估)內容不同 0 檔;變異檢查抽樣 200 項,161 項於首輪被抓到、20 項重跑後被抓到、19 項為等價(附逐步推演) |
 | 2026-12-25 | 套件自寫之紀錄檔寫不進時指名該檔、補測四處(晚於下列全套)後,受影響之測試檔逐檔(未跑全套) | 16 個測試檔 297 通過／0 失敗／0 待決;`unit-resumeFix` RF06 首次為紅,同檔重跑 48/48(當時機器忙碌,查程序清單單次 9 ~ 28 秒,上限 30 秒,逾時則依設計視為存活);新增 12 案:釘住「指名該檔」者對改前之 `src` 紅,補測四處(REC-27 層代號、`parseCli` 位置參數、`requestMustOf` 兩種標題)對改前之 `src` 即綠、以改回驗證;逐項改回 17 項皆轉紅 |
 | 2026-12-25 | Markdown 單行、表格、引用、切章與附加一列改用 wsemi 1.9.127 之共用函數、槽位命令列獨立成檔、解析錯誤不帶內容、同一選項只可給一次(晚於 1.0.70)後全套(`npm test`,經測試鎖) | 689 通過／0 失敗／0 待決;新增與改寫之案對改前之 `src` 紅、對照案綠;變異檢查(改動行,依原始檔分組)首輪之存活者以 GE07 之幅度、GV26、SL06、AR16b 補案 |
@@ -108,7 +115,7 @@
 
 **0b. 治理之匯入介面(Gitea #144 第 5 項,主控初判本輪不實作)**:無 API 匯入既有提案帳與擴充;README §5 已於「凍結契約」節列出 `governance/` 之路徑(#138 起),但檔內格式(`proposals.json` / `extensions.json` 之欄位)與寫入順序未明定為契約。有使用端需求時再議。
 
-**A. dist(UMD)之限制(行為未改,待裁示)**:`init()` 寫入預設策略時以 `import.meta.url` 相對位置讀 `src/search/policyV0.mjs`、spawn 模式以相對位置取 `src/eval/worker.mjs`;此二檔不在 `src/WRecursi.mjs` 之 import 圖內,**不隨 dist 打包**。實測 `require('w-recursi')` 取得之 `createRsi(...).init()` 拋 `ENOENT`(找不到 `dist/search/policyV0.mjs`);spawn 模式同理。ESM 深層路徑(`w-recursi/src/index.mjs` 等,使用端現行用法)不受影響。可選處置:接受(dist 僅供不需 `init()` / spawn 之輕量取用)、或後續輪改為以套件根解析資產(行為改動)。
+**A. dist(UMD)之限制(已知限制,行為不改;README〈Example〉已寫明以 `src` 匯入)**:`init()` 寫入預設策略時以 `import.meta.url` 相對位置讀 `src/search/policyV0.mjs`、spawn 模式以相對位置取 `src/eval/worker.mjs`;此二檔不在 `src/WRecursi.mjs` 之 import 圖內,**不隨 dist 打包**。實測 `require('w-recursi')` 取得之 `createRsi(...).init()` 拋 `ENOENT`(找不到 `dist/search/policyV0.mjs`);spawn 模式同理。ESM 深層路徑(`w-recursi/src/index.mjs` 等,使用端現行用法)不受影響。處置:接受,dist 僅供不需 `init()` / spawn 之輕量取用;日後要支援者,須改為以套件根解析資產(行為改動)。
 
 **B. 程式內執行期字串含宿主字樣(依「錯誤訊息文字不改」未動,待裁定)**:`core/domainContract.mjs` 之 `DOMAIN_KEYS` 內三條說明文字(`excludeArm`、`proposalBlock`、`turningParentOk`;錯誤訊息引用之)、`index.mjs` 之 `checkCfg` 提示訊息(`cfg.dream.targetLadder` 一句)、`cli.mjs` 之用法字串(領域 CLI 範例一處)。另 `loop/generation.mjs`、`loop/policyDev.mjs` 之請求文標題內有宿主角色代號(R2 生成代理、R4 策略開發代理),`test/fixtures/turnGenOldSnapshot.json` 之快照文字含之。清單與判準見 `test/unit-package.test.mjs` 之 `HOST_EXCEPTIONS`。
 

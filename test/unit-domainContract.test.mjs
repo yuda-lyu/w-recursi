@@ -45,6 +45,14 @@ describe('領域介面檢查(2026-09-25):已知鍵單一來源 DOMAIN_KEYS、cre
         assert.deepEqual(checkDomain(makeDomain({ evaluatorVersion: 3 })).errors, [], 'evaluatorVersion 可為數字')
     })
 
+    it('錯誤訊息附該鍵之說明:score(flags.vetoed 只供紀錄與顯示)、costOf(收整個節點);costOf 為函數者照收', () => {
+        let { errors } = checkDomain({ costOf: 1 })
+        assert.strictEqual(errors.length, 2)
+        assert.match(errors[0], /^domain\.score 必填\(score\(raw, node\) → .*flags\.vetoed = 否決\(只供紀錄與顯示/)
+        assert.match(errors[1], /^domain\.costOf 型別應為 function, 實為 number\(costOf\(node\) → 做夢重放之成本估算\(node 為樹上之節點, 設定在 node\.spec/)
+        assert.deepStrictEqual(checkDomain({ score: () => 1, costOf: () => 1 }), { errors: [], unknown: [] })
+    })
+
     it('未知鍵(如拼錯 transferBlok)⇒ 警告一次(同鍵不重複);strictDomain ⇒ 拋錯', () => {
         let w1 = captureWarn(() => createRsi({ root: path.join(t.dir, 'c'), domain: makeDomain({ transferBlok: () => null }) }))
         assert.equal(w1.length, 1)

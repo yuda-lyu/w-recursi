@@ -12,6 +12,7 @@ import { makeTmp, FD_TEST } from './tools/tmpdir.mjs'
 //  F5 worker 於評估中崩潰:補起一個接手其餘;崩潰當下那件記失敗並指明離開碼;補起次數有界
 //  F6 啟動即失敗者不補起;F7 正常結束者不補起;寫完結果而於認領下一件時失敗者照補
 //  F8 認領了而未寫結果即以離開碼 0 結束 ⇒ 視同崩潰而補起
+//  F9 有無寫出結果只看該 worker 啟動之後所寫者:同 tag 前次呼叫留下之同鍵失敗列不算
 const TOY = path.join(FD_TEST, 'tools', 'toy.mjs')
 let P = (x, y) => ({ kind: 'point', x, y })
 //收集未處理之例外(mocha 只在當下之案報告;本檔另自行收集以免漏看)
@@ -67,6 +68,42 @@ describe('eval/runner(spawn)之 worker 失敗:啟動失敗、評估中崩潰、�
             await assert.rejects(() => run(tag, [{ id: 'a', spec: P(1, 1) }], over), TypeError, tag)
             assert.deepEqual([fs.existsSync(path.join(t.dir, `slots_${tag}`)), fs.existsSync(path.join(t.dir, 'jobs', tag))], [false, false], `${tag} 未取槽、未建工作夾`)
         }
+    })
+    it('F3 ctxOpt 或 protocol 序列化得 undefined(函數、Symbol、toJSON 回 undefined)⇒ 固定訊息, 先於取槽與任何寫入;未給與 null 照收', async () => {
+        let i = 0
+        for (let k of ['ctxOpt', 'protocol']) {
+            for (let v of [() => 1, Symbol('x'), { toJSON: () => undefined }]) {
+                let tag = `f3u${i++}`
+                await assert.rejects(() => run(tag, [{ id: 'a', spec: P(1, 1) }], { [k]: v }), { name: 'TypeError', message: `invalid opt.${k}: must be a value that can be written as JSON` })
+                assert.deepEqual([fs.existsSync(path.join(t.dir, `slots_${tag}`)), fs.existsSync(path.join(t.dir, 'jobs', tag))], [false, false], `${tag} 未取槽、未建工作夾`)
+            }
+        }
+        //未給與 null ⇒ worker 收到空物件
+        let fp = path.join(t.dir, 'f3ok.mjs')
+        fs.writeFileSync(fp, `export let createContext = (o) => ({ got: o })\nexport let evaluate = async (spec, ctx, protocol) => ({ ctxOpt: ctx.got, protocol })\n`)
+        let r = await run('f3ok', [{ id: 'a', spec: P(1, 1) }], { evaluatorModule: fp, ctxOpt: null, protocol: undefined })
+        assert.deepEqual(r.results.get('a').raw, { ctxOpt: {}, protocol: {} })
+    })
+    it('F9 同 tag 前次之失敗列不算本次之結果(retryFailed)⇒ 本次認領後未寫結果即以離開碼 0 結束者照樣補起', async () => {
+        let mark = path.join(t.dir, 'f9.mark'), fp = path.join(t.dir, 'f9.mjs')
+        fs.writeFileSync(fp, `import fs from 'fs'\nexport let evaluate = async (spec) => { if (spec.x === 2) { if (!fs.existsSync(${JSON.stringify(mark)})) { throw new Error('模擬評估失敗') } process.exit(0) } return { v: spec.x } }\n`)
+        let opt = { evaluatorModule: fp, retryFailed: true }
+        let a = await run('f9', [1, 2].map((x) => ({ id: `j${x}`, spec: { x } })), opt)
+        assert.deepEqual([a.nWorkers, a.exits, a.results.get('j1').ok, a.results.get('j2').ok], [1, [0], true, false], '前提:前次留下 j2 之失敗列')
+        fs.writeFileSync(mark, '1')
+        let b = await run('f9', [2, 3].map((x) => ({ id: `j${x}`, spec: { x } })), opt)
+        assert.deepEqual([b.nWorkers, b.exits], [2, [0, 0]])
+        assert.equal(b.results.get('j2').ok, false)
+        assert.deepEqual(b.results.get('j3').raw, { v: 3 }, '其餘 job 由補起者完成')
+        assert.ok(slotsFree('f9'))
+        //前次之失敗列在另一個 worker 之輸出檔 ⇒ 亦不算
+        fs.rmSync(mark)
+        await run('f9b', [1, 2].map((x) => ({ id: `j${x}`, spec: { x } })), opt)
+        let fd = path.join(t.dir, 'jobs', 'f9b')
+        fs.renameSync(path.join(fd, 'out_w0.jsonl'), path.join(fd, 'out_w1.jsonl'))
+        fs.writeFileSync(mark, '1')
+        let c = await run('f9b', [2, 3].map((x) => ({ id: `j${x}`, spec: { x } })), opt)
+        assert.deepEqual([c.nWorkers, c.exits, c.results.get('j3').raw], [2, [0, 0], { v: 3 }])
     })
     it('F4 兩個 worker 之一起不來 ⇒ 另一個做完全部 job;槽位可再取得', async () => {
         let undo = lockLog('f4')
