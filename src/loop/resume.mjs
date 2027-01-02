@@ -11,10 +11,13 @@ import maxBy from 'lodash-es/maxBy.js'
 import _pick from 'lodash-es/pick.js'
 import size from 'lodash-es/size.js'
 import iseint from 'wsemi/src/iseint.mjs'
+import genErr from 'wsemi/src/genErr.mjs'
 import genID from 'wsemi/src/genID.mjs'
 import execProcessList from 'wsemi/src/execProcessList.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import { specHash, nodeIdOf, nowIso } from '../core/canonical.mjs'
-import { parseJsonText, whereOf, writeJson } from '../core/jsonl.mjs'
+import { hookErrText } from '../core/hookResult.mjs'
+import { whereOf, writeJson } from '../core/jsonl.mjs'
 import { listRoundDirs, roundNumOf, roundNameOf } from '../core/paths.mjs'
 import { pidAlive } from '../core/proc.mjs'
 import { OCCUPIED, STATUS } from '../tree/store.mjs'
@@ -35,20 +38,20 @@ let keyOfFd = (fd) => path.resolve(fd)
 let resumeOnOf = (rsi) => get(rsi.cfg, 'resume', false) === true
 let recPathOf = (fdRound, id) => path.join(fdRound, 'nodes', `${id}.json`)
 let FINAL = [STATUS.EXECUTED, STATUS.ERROR, STATUS.REJECTED]
-let errOf = (msg, code, extra = {}) => Object.assign(new Error(msg), { code, ...extra })
 let nArmsOf = (plan) => ({ expand: size(plan && plan.expand), novelty: size(plan && plan.novelty), global: size(plan && plan.global) })
 
-//讀檔與列舉之失敗政策(檔案管線:讀不到不等於空):只有 ENOENT 視為「無」;其餘(權限、解析失敗等)一律拋 code RSI_ROUND_UNREADABLE(訊息只帶輪夾與檔名, 不帶內容)
+//讀檔與列舉之失敗政策(檔案管線:讀不到不等於空):只有「檔不存在」視為「無」(wsemi fsReadJson 之 state 'missing':ENOENT, 及上層是檔案者 —— Windows 為 ENOENT、其他平台為 ENOTDIR, 兩者同判);
+//  其餘(權限、占用、解析失敗等)一律拋 code RSI_ROUND_UNREADABLE(訊息只帶輪夾與檔名, 不帶內容;解析失敗者不帶 cause:原解析錯誤之訊息含檔案內容片段)
 let readStrict = (fp) => {
-    let text = null
-    try { text = fs.readFileSync(fp, 'utf8') }
-    catch (e) { if (e && e.code === 'ENOENT') { return null } throw errOf(`輪內續跑:讀不到 ${whereOf(fp)}(${(e && e.code) || 'error'})`, 'RSI_ROUND_UNREADABLE', { cause: e }) }
-    try { return parseJsonText(text, fp) }
-    catch (e) { throw errOf(`輪內續跑:${whereOf(fp)} 非 JSON(檔已損毀;不當作不存在)`, 'RSI_ROUND_UNREADABLE') }
+    let r = fsReadJson(fp)
+    if (!r.error) { return r.success }
+    if (r.state === 'missing') { return null }
+    if (r.state === 'corrupt') { throw genErr('RSI_ROUND_UNREADABLE', `輪內續跑:${whereOf(fp)} 非 JSON(檔已損毀;不當作不存在)`) }
+    throw genErr('RSI_ROUND_UNREADABLE', `輪內續跑:讀不到 ${whereOf(fp)}(${get(r, 'cause.code') || 'error'})`, { cause: r.cause })
 }
 let listStrict = (fd) => {
     try { return fs.readdirSync(fd) }
-    catch (e) { if (e && e.code === 'ENOENT') { return [] } throw errOf(`輪內續跑:列不出 ${whereOf(fd)}(${(e && e.code) || 'error'})`, 'RSI_ROUND_UNREADABLE', { cause: e }) }
+    catch (e) { if (e && e.code === 'ENOENT') { return [] } throw genErr('RSI_ROUND_UNREADABLE', `輪內續跑:列不出 ${whereOf(fd)}(${(e && e.code) || 'error'})`, { cause: e }) }
 }
 
 //存活判定(心跳與認領共用;resumableRoundOf、接手、結案皆經此, 判定一致 ⇒ F3):
@@ -138,7 +141,7 @@ let closeAddsOf = (fd, round, { code, why }) => {
 let readResumed = (fd) => {
     let fp = path.join(fd, 'resumed.json')
     let rows = readStrict(fp)
-    if (rows !== null && !isArray(rows)) { throw errOf(`輪內續跑:${whereOf(fp)} 非陣列(不覆寫)`, 'RSI_ROUND_UNREADABLE') }
+    if (rows !== null && !isArray(rows)) { throw genErr('RSI_ROUND_UNREADABLE', `輪內續跑:${whereOf(fp)} 非陣列(不覆寫)`) }
     return rows || []
 }
 let appendResumed = (fd, row) => { writeJson(path.join(fd, 'resumed.json'), [...readResumed(fd), row]) }
@@ -178,7 +181,7 @@ let addCheckOf = (rsi, req, { round, useArms }) => {
     let base = { id, specHash: sh, envHash: env }
     let op = isString(req.op) && req.op ? req.op : null
     try { if (isFunction(domain.validateSpec)) { domain.validateSpec(spec) } }
-    catch (e) { return { ok: false, code: 'invalidSpec', why: String((e && e.message) || e), ...base } }
+    catch (e) { return { ok: false, code: 'invalidSpec', why: hookErrText(e), ...base } }
     if (get(domain, 'gates.pre')) {
         let g = domain.gates.pre(spec, { view: { round, nodes: view.policyView().filter((n) => !n.aliasOf), frontier: store.listFrontier() } })
         if (g && g.ok === false) { return { ok: false, code: 'preGate', why: g.why || 'pre gate', ...base } }
@@ -314,17 +317,17 @@ export let resumableRoundOf = (rsi) => {
  * fs.rmSync(dir, { recursive: true, force: true })
  */
 export let addToRoundOf = (rsi, req, opt = {}) => {
-    if (!resumeOnOf(rsi)) { throw errOf('addToRound:須啟用 cfg.resume', 'RSI_RESUME_OFF') }
+    if (!resumeOnOf(rsi)) { throw genErr('RSI_RESUME_OFF', 'addToRound:須啟用 cfg.resume') }
     let round = isPlainObject(opt) ? opt.round : undefined
-    if (round !== null && round !== undefined && !iseint(round, { min: 1 })) { throw errOf('addToRound:opt.round 須為正整數(未給 = 末輪)', 'RSI_BAD_ARG') }
-    if (!isPlainObject(req) || !isPlainObject(req.spec)) { throw errOf('addToRound:不受理(badRequest:請求須有 spec 物件)', 'RSI_ADD_REJECTED', { reason: 'badRequest' }) }
+    if (round !== null && round !== undefined && !iseint(round, { min: 1 })) { throw genErr('RSI_BAD_ARG', 'addToRound:opt.round 須為正整數(未給 = 末輪)') }
+    if (!isPlainObject(req) || !isPlainObject(req.spec)) { throw genErr('RSI_ADD_REJECTED', 'addToRound:不受理(badRequest:請求須有 spec 物件)', { reason: 'badRequest' }) }
     let { paths } = rsi
     let name = last(listRoundDirs(paths.rounds)) || null
-    let closed = () => errOf('addToRound:無開著之末輪(節點階段已結束、非末輪或未以 cfg.resume 開輪);下一輪請改以前緣之提案', 'RSI_ROUND_CLOSED')
+    let closed = () => genErr('RSI_ROUND_CLOSED', 'addToRound:無開著之末輪(節點階段已結束、非末輪或未以 cfg.resume 開輪);下一輪請改以前緣之提案')
     if (!name || (round !== null && round !== undefined && roundNameOf(Number(round)) !== name)) { throw closed() } //只收末輪(F2)
     let st = openRoundOf(paths, name)
     if (!st) { throw closed() }
-    let rej = (code, why, id, extra = {}) => errOf(`addToRound:不受理(${code})`, 'RSI_ADD_REJECTED', { reason: code, why, ...(id ? { id } : {}), ...extra })
+    let rej = (code, why, id, extra = {}) => genErr('RSI_ADD_REJECTED', `addToRound:不受理(${code})`, { reason: code, why, ...(id ? { id } : {}), ...extra })
     let chk = null
     try { chk = addCheckOf(rsi, req, { round: st.round, useArms: st.pj.useArms }) }
     catch (e) { throw rej('admitError', `受理時拋錯(${(e && (e.code || e.name)) || 'Error'})`, null, { cause: e }) } //領域鉤子拋錯(與執行中之受理同一結果碼;訊息不帶其內容)
@@ -470,7 +473,7 @@ export let makeRoundResume = (rsi, O = {}) => {
     let expect = cfgOn && O.expectRound !== null && O.expectRound !== undefined && iseint(O.expectRound, { min: 1 }) ? Number(O.expectRound) : null
     let spawnMode = get(rsi.runnerOpt(), 'mode', null) === 'spawn'
     let S = { on, RS: null, abandoned: [], fd: null, round: null, tag: null }
-    let mismatch = () => errOf('explore:本次未接續 opt.expectRound 所指之輪(無可接續之輪、輪號不同、認領者存活,或乾跑 / opt.resume 為 false);未開新輪、未寫任何檔', 'RSI_ROUND_MISMATCH')
+    let mismatch = () => genErr('RSI_ROUND_MISMATCH', 'explore:本次未接續 opt.expectRound 所指之輪(無可接續之輪、輪號不同、認領者存活,或乾跑 / opt.resume 為 false);未開新輪、未寫任何檔')
     S.start = ({ check = null, within = (fn) => fn() } = {}) => {
         if (!on) { if (expect !== null) { throw mismatch() } return null }
         //F11:spawn 模式之 runner 不支援節點之間之暫停與執行中之加派 ⇒ 給 shouldPause 即警告一次(加派於起跑時取;其後之請求於輪末記 roundClosed)

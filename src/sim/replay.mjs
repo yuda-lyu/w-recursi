@@ -19,6 +19,7 @@ import sortBy from 'lodash-es/sortBy.js'
 import sum from 'lodash-es/sum.js'
 import uniq from 'lodash-es/uniq.js'
 import { specHash } from '../core/canonical.mjs'
+import { hookErrText } from '../core/hookResult.mjs'
 import cloneData from 'wsemi/src/cloneData.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import { readerOf } from '../core/optNum.mjs'
@@ -185,7 +186,7 @@ let simulateOn = (policyFn, nodes, env, opt, copies) => {
             if (bad) { throw new Error(bad) }
             hashes = [...(plan.expand || []), ...(plan.novelty || []), ...(plan.global || [])].slice(0, O.arms).map((it) => it.specHash || specHash(it.spec))
         }
-        catch (e) { return { J: -Infinity, error: String(e && e.message || e), revealed: 0, unknown: 0, cost: 0, bestS: 0, targets, revealedIds: [], globalShort: O.rounds, structuralShort: O.rounds } }
+        catch (e) { return { J: -Infinity, error: hookErrText(e), revealed: 0, unknown: 0, cost: 0, bestS: 0, targets, revealedIds: [], globalShort: O.rounds, structuralShort: O.rounds } }
         if (O.minGlobal > 0 && (plan.global || []).length < Math.min(O.minGlobal, O.arms)) { globalShort++ }
         if (isFunction(O.structural)) { let v = 1; try { v = Number(O.structural(plan, { view, round: r })) || 0 } catch (e) { v = 1 } if (v > 0) { structuralShort++ } }
         //④ 樹外臂之成本:'visibleMedian' ⇒ 本輪可見之已執行節點之成本中位(切分前之可見量)

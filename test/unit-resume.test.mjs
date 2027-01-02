@@ -317,6 +317,7 @@ describe('輪內續跑(cfg.resume):逐節點入樹、中斷後接續、暫停', 
         let r = await seed(root, fpLog)
         let codeOf = (fn) => { try { fn(); return null } catch (e) { return e.code } }
         assert.strictEqual(codeOf(() => r.addToRound({ spec: ADD_SPEC })), 'RSI_ROUND_CLOSED', '第 1 輪已結束')
+        assert.strictEqual(codeOf(() => r.addToRound({ spec: ADD_SPEC }, { round: 1 })), 'RSI_ROUND_CLOSED', '指定第 1 輪(正整數之下界)亦為已結束, 非引數錯誤')
         assert.strictEqual(codeOf(() => r.addToRound({ spec: ADD_SPEC }, { round: 9 })), 'RSI_ROUND_CLOSED', '不存在之輪')
         let off = mkRsi(root, fpLog, { resume: false })
         assert.strictEqual(codeOf(() => off.addToRound({ spec: ADD_SPEC })), 'RSI_RESUME_OFF')
@@ -327,6 +328,7 @@ describe('輪內續跑(cfg.resume):逐節點入樹、中斷後接續、暫停', 
         let o = parse((await c.done).out)[0]
         assert.strictEqual(o.paused.at, 'nodes')
         assert.strictEqual(codeOf(() => r.addToRound({ spec: { kind: 'point', x: 99, y: 0 } })), 'RSI_ADD_REJECTED', 'validateSpec 不過')
+        assert.throws(() => r.addToRound({ spec: { kind: 'point', x: 99, y: 0 } }), { message: /不受理\(invalidSpec\)/ }, '訊息指名不受理之結果碼')
         let executedId = r.store.listIndex().find((x) => x.status === 'executed').id
         let executedSpec = r.store.getNode(executedId).spec
         assert.strictEqual(codeOf(() => r.addToRound({ spec: executedSpec })), 'RSI_ADD_REJECTED', '樹上已執行')

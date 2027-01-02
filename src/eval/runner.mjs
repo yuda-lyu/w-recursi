@@ -10,9 +10,11 @@ import isenum from 'wsemi/src/isenum.mjs'
 import isestr from 'wsemi/src/isestr.mjs'
 import isPathInside from 'wsemi/src/isPathInside.mjs'
 import fsDeleteFolderSafe from 'wsemi/src/fsDeleteFolderSafe.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import getTrace from 'wsemi/src/getTrace.mjs'
 import { acquireSlots, tryAcquireSlots, releaseSlots } from '../core/slots.mjs'
 import { sha, canonicalJson } from '../core/canonical.mjs'
+import { hookErrText, errStackText } from '../core/hookResult.mjs'
 import { withLock } from '../core/lock.mjs'
 import { pidAlive } from '../core/proc.mjs'
 import { readerOf, isPathStr, strictPathOr } from '../core/optNum.mjs'
@@ -42,14 +44,13 @@ let rmDirRetry = (fd) => !fsDeleteFolderSafe(fd, { retries: 4 }).error
 let tagLockOf = (fdJobs, tag) => (fn) => withLock(fn, { dir: fdJobs, name: `tag_${safeName(tag)}` })
 //夾內存活之進行中標記(標記名之 pid 仍存活者;except = 本次自己之標記檔名)
 let liveMarkersOf = (fd, except = null) => { try { return fs.readdirSync(fd).filter((f) => f.startsWith('.active_') && f !== except && pidAlive(Number(f.split('_')[1]))) } catch (e) { return [] } }
-//把 w*.log 依序附加到 <logDir>/<tag>.log(清夾前保留抽驗不符等警示之證據);回檔案路徑
+//把 w*.log 依序附加到 <logDir>/<tag>.log(清夾前保留抽驗不符等警示之證據)
+let logNameOf = (tag) => `${safeName(tag)}.log`
 let archiveLogs = (fd, tag, logDir, head) => {
     let logs = fs.readdirSync(fd).filter((f) => /^w\d+\.log$/.test(f)).sort((a, b) => Number(a.match(/\d+/)[0]) - Number(b.match(/\d+/)[0]))
     let text = [`== ${tag} ${new Date().toISOString()} ${head} ==`, ...logs.map((f) => `--- ${f} ---\n${fs.readFileSync(path.join(fd, f), 'utf8').replace(/\s+$/, '')}`)].join('\n') + '\n'
     fs.mkdirSync(logDir, { recursive: true })
-    let fp = path.join(logDir, `${safeName(tag)}.log`)
-    fs.appendFileSync(fp, text)
-    return fp
+    fs.appendFileSync(path.join(logDir, logNameOf(tag)), text)
 }
 //回收舊 tag 夾(可單獨呼叫, 如維護窗清理舊佈局):fdJobs 下「含 runner 產物、最新 mtime 距今 ≥ days 日、無存活進行中標記」之子夾 ⇒ (logDir 有給則先歸檔日誌)刪除
 //  不動:非目錄、名稱以 . 或 _ 開頭者(如 _logs、.lock_*)、不含 runner 產物者(如舊佈局之巢狀 jobs/)、exclude 所列之夾;單夾失敗不拋
@@ -112,7 +113,7 @@ export let reclaimJobDirs = (fdJobs, opt = {}) => {
             })
             if (why) { out.kept.push({ name: e.name, why }) } else { out.removed.push(e.name) }
         }
-        catch (err) { out.kept.push({ name: e.name, why: String(err && err.message || err).slice(0, 120) }) }
+        catch (err) { out.kept.push({ name: e.name, why: hookErrText(err).slice(0, 120) }) }
     }
     return out
 }
@@ -137,6 +138,7 @@ let isTransient = (e) => { try { return !!e && e.transient === true } catch (err
 //      讀回:同 job 鍵有 ok 列者以 ok 列為準(與檔序無關;無重試時同鍵不會並存 ok 與失敗列 ⇒ 舊行為不變)
 //  工作夾 = <tmpDir>/jobs/<tag>(tmpDir 未給 ⇒ <cwd>/tmp)
 //  路徑鍵(決定寫入與刪除位置):tmpDir、logDir、slots.dir 給了而非非空字串(含 NUL 亦然)、slots 給了而非一般物件、slots 給了而缺 dir ⇒ reject, 先於任何寫入與刪除(null / 未給 = 預設)
+//    相對路徑(含 cwd)依呼叫當時之工作目錄定案, 之後切換工作目錄不影響(規則帳本 REC-28);tmpDir 與 worker 之工作目錄(cwd)無關
 //  工作夾之清理(2026-09-29;提交界線:讀回結果 ≠ 已持久化 ⇒ runner 不自行刪夾):
 //    opt.keepDir(預設 true = 舊行為, 保留):false ⇒ 回傳之 commit() 於「呼叫端已把結果持久化」後呼叫, 才刪本次之工作夾
 //      (全部 job 皆 ok 讀回、且無他方以同 tag 進行中;否則保留 —— 供診斷與同 tag 續跑);未呼叫 commit 者保留(由下述回收處理)
@@ -157,7 +159,7 @@ let isTransient = (e) => { try { return !!e && e.transient === true } catch (err
  * @param {Array} jobs 輸入 [{ id, spec, protocol? }]
  * @param {Object} [opt={}] 輸入(null / 未給 = 全部預設;給了而非一般物件 ⇒ reject) { mode, workers:Number(4), tag, tmpDir, evaluatorModule(spawn 必填), evaluate/createContext/ctxOpt/ctx/meta(inProcess;未給 createContext 時取 ctx), protocol, costOf, slots:{ dir, max:Number(8), timeoutMs:Number(3600000) }, expandMs:Number(5000), keepDir:Boolean(預設 true), logDir, reclaimDays:Number(7;null / 未給 = 7,給了而非有效數字 ⇒ reject), retryFailed:Boolean(false), cwd, env, onResult(row, job)(inProcess;每個 job 完成即呼叫), shouldStop()(inProcess;取下一個 job 前呼叫, 真值 ⇒ 不再取新 job), pullJobs()(inProcess;取下一個 job 前呼叫, 回 job 陣列 ⇒ 加派;給了則 worker 數取 workers), pullMs:Number(2000;inProcess 且給 pullJobs 時佇列空之再問間隔,須為大於 0 且不超過 2147483647 之有效數字,否則用 2000;任一 job 結束即提前再問), onTrace(e)(觀察回調;事件 idleStart / idleWake / idleTimeout〔inProcess〕與 spawn〔spawn 模式〕) }。workers 為正整數、expandMs 為大於 0 之計時值、slots.timeoutMs 為大於 0 之數,無效值退回預設;slots.max 為正整數(null / 未給 = 8),給了而無效 ⇒ reject
  * @param {String} [opt.tag] 輸入工作夾名(spawn);給了須指向 jobs 夾之下層,否則拋錯
- * @param {String} [opt.tmpDir] 輸入工作夾之上層(jobs 夾 = <tmpDir>/jobs);null / 未給 = <cwd>/tmp,給了須為非空字串(不含 NUL)
+ * @param {String} [opt.tmpDir] 輸入工作夾之上層(jobs 夾 = <tmpDir>/jobs);null / 未給 = <cwd>/tmp,給了須為非空字串(不含 NUL)。tmpDir、logDir、slots.dir 與 cwd 之相對路徑依呼叫當時之工作目錄定案,之後切換工作目錄不影響;回傳之 fd 與 commit() 之 log 為所給之字串接成
  * @param {String} [opt.logDir] 輸入刪夾前歸檔 worker 日誌之資料夾;null / 未給 = 不歸檔,給了須為非空字串(不含 NUL)
  * @param {Object} [opt.slots] 輸入全域槽位 { dir, max, timeoutMs };null / 未給 = 不限,給了須為一般物件、dir 為非空字串(不含 NUL)且 max(給了時)為正整數或其十進位數字字串;與 mode、有無 job 無關
  * @returns {Promise} 回傳 Promise,resolve { results:Map(id → { ok, raw | error, meta, ms };評估器拋出之值帶 transient: true 者之失敗列另帶 transient: true,兩種模式同), exits(各 worker 之離開碼;啟動失敗或被訊號結束者為 null), nWorkers(起過之 worker 數,含補起者), fd(僅 spawn 模式有), commit(), stopped?(inProcess 因 shouldStop 而未取完者才有:{ why, pending:[id] }) }
@@ -226,8 +228,8 @@ export let runJobs = async (jobs, opt = {}) => {
                 let t = Date.now()
                 try { let raw = await O.evaluate(job.spec, ctx, job.protocol || O.protocol || {}); results.set(job.id, { id: job.id, ok: true, raw, meta: isFunction(O.meta) ? O.meta(ctx) : null, ms: Date.now() - t }) }
                 //暫時性失敗(使用端 Gitea #157):評估器拋出之值帶 transient: true(嚴格比對;讀取拋錯 ⇒ 視為未帶)⇒ 失敗列另帶 transient: true(與 worker.mjs 之子程序模式同;其餘失敗不帶此鍵 ⇒ 舊形逐字)
-                catch (e) { results.set(job.id, { id: job.id, ok: false, error: String(e && e.stack || e), ...(isTransient(e) ? { transient: true } : {}), ms: Date.now() - t }) }
-                if (isFunction(O.onResult)) { try { await O.onResult(results.get(job.id), job) } catch (e) { results.get(job.id).onResultError = String(e && e.message || e) } }
+                catch (e) { results.set(job.id, { id: job.id, ok: false, error: errStackText(e), ...(isTransient(e) ? { transient: true } : {}), ms: Date.now() - t }) }
+                if (isFunction(O.onResult)) { try { await O.onResult(results.get(job.id), job) } catch (e) { results.get(job.id).onResultError = hookErrText(e) } }
                 active--
                 wake()
             }
@@ -236,10 +238,17 @@ export let runJobs = async (jobs, opt = {}) => {
         return { results, exits: [], nWorkers: nW, commit: () => ({ removed: false, why: 'inProcess' }), ...(stopWhy ? { stopped: { why: stopWhy, pending: queue.map((j) => j.id) } } : {}) }
     }
     if (!O.evaluatorModule) { throw new Error('runJobs(spawn): 缺 evaluatorModule') }
-    let fdJobs = path.join(O.tmpDir || path.join(process.cwd(), 'tmp'), 'jobs')
+    //路徑於呼叫當時定案(先於任何等待):相對路徑依此刻之工作目錄轉為絕對路徑, 其後(讀回、補起、計時器、commit)只用轉換值 ⇒ 呼叫端於其間切換工作目錄, 不會讀到、寫入或刪掉另一處之同名夾;
+    //  回傳之 fd / log 與訊息仍用所給之字串(起跑時之取槽為同步呼叫, 照傳 O.slots.dir ⇒ 其逾時訊息列所給者)。evaluatorModule 由 worker 依其工作目錄(fdCwd)解析
+    let fdJobsGiven = path.join(O.tmpDir || path.join(process.cwd(), 'tmp'), 'jobs')
+    let fdJobs = fsGetAbsPath(fdJobsGiven)
+    let fdLog = O.logDir ? fsGetAbsPath(O.logDir) : null
+    let fdSlots = O.slots ? fsGetAbsPath(O.slots.dir) : null
+    let fdCwd = fsGetAbsPath(O.cwd || process.cwd())
     //tag 為寫入與(keepDir false 時)刪除之目標:須嚴格位於 jobs 夾之下層, 否則於任何寫檔之前拋錯(原:'' ⇒ 工作夾即 jobs 夾本身, commit 刪掉全部 tag 夾;'..' ⇒ 刪掉 tmp 夾)
     if (!isestr(O.tag) || !isPathInside(fdJobs, path.join(fdJobs, O.tag), { path })) { throw new Error('invalid opt.tag: must be a non-empty string naming a folder inside the jobs folder') }
     let fd = path.join(fdJobs, O.tag)
+    let fdGiven = path.join(fdJobsGiven, O.tag)
     //傳給 worker 之引數先序列化:無法以 JSON 表示 ⇒ 於此拒, 先於任何寫入與取槽(循環參照等由 JSON.stringify 拋錯;函數、Symbol 等不拋而得 undefined)
     let argOf = (k) => {
         let s = JSON.stringify(O[k] || {})
@@ -253,7 +262,7 @@ export let runJobs = async (jobs, opt = {}) => {
     let marker = clean ? `.active_${process.pid}_${Math.random().toString(36).slice(2, 10)}` : null
     if (clean) {
         let k = path.resolve(fdJobs)
-        if (reclaimDays > 0 && !reclaimedOnce.has(k)) { reclaimedOnce.add(k); try { reclaimJobDirs(fdJobs, { days: reclaimDays, logDir: O.logDir || null, exclude: [fd] }) } catch (e) {} }
+        if (reclaimDays > 0 && !reclaimedOnce.has(k)) { reclaimedOnce.add(k); try { reclaimJobDirs(fdJobs, { days: reclaimDays, logDir: fdLog, exclude: [fd] }) } catch (e) {} }
         tagLock(() => { fs.mkdirSync(fd, { recursive: true }); fs.writeFileSync(path.join(fd, marker), new Date().toISOString()) })
     }
     else { fs.mkdirSync(fd, { recursive: true }) }
@@ -333,7 +342,7 @@ export let runJobs = async (jobs, opt = {}) => {
                     log = fs.openSync(fpLog, 'a')
                     let args = [WORKER, '--module', O.evaluatorModule, '--queue', fpQueue, '--claims', fdClaims, '--out', fpOut, '--ctx', argCtx, '--protocol', argProtocol, ...(O.retryFailed ? ['--retry-failed'] : [])]
                     //windowsHide: 由無主控台之行程(detached / 排程 / 常駐服務)呼叫時, 未設即每個 worker 各開一個終端機視窗(Windows; 使用端 Gitea #127)
-                    let p = spawn(process.execPath, args, { stdio: ['ignore', log, log], cwd: O.cwd || process.cwd(), env: { ...process.env, ...(O.env || {}) }, windowsHide: true })
+                    let p = spawn(process.execPath, args, { stdio: ['ignore', log, log], cwd: fdCwd, env: { ...process.env, ...(O.env || {}) }, windowsHide: true })
                     p.on('error', (e) => settle(null, `啟動失敗 ${e.code || e.message}`))
                     p.on('exit', (code, signal) => settle(code, signal || String(code)))
                     if (trace) { trace('spawn', { worker: i }) }
@@ -352,7 +361,7 @@ export let runJobs = async (jobs, opt = {}) => {
                         if (need <= 0) { return }
                         let more = []
                         //試取失敗(槽位夾暫時不可寫等)⇒ 本次不補, 下一次再試(計時器內之例外無人接)
-                        try { more = tryAcquireSlots(O.slots.dir, { want: need, ...slotOpt }) } catch (e) { return }
+                        try { more = tryAcquireSlots(fdSlots, { want: need, ...slotOpt }) } catch (e) { return }
                         held.push(...more)
                         for (let h of more) { spawnWorker(h) }
                     }, O.expandMs)
@@ -371,7 +380,7 @@ export let runJobs = async (jobs, opt = {}) => {
         }
         for (let row of readRows()) { if (row.key && keyById.get(row.id) === row.key) { let prev = results.get(row.id); if (!prev || row.ok === true || prev.ok !== true) { results.set(row.id, row) } } }
         //無結果者:評估中之 worker 已結束 ⇒ 指明該 worker 之離開碼;無人認領 ⇒ 列全部 worker 之結束原因
-        for (let j of jobs) { if (!results.has(j.id)) { let why = lostWhyOf(keyById.get(j.id)); results.set(j.id, { id: j.id, ok: false, error: `worker 無結果(exit ${why !== null ? `${why}:評估此 job 之 worker 未寫出結果即結束` : sortBy(rs, 'i').map((r) => r.why).join(',')};log ${fd})` }) } }
+        for (let j of jobs) { if (!results.has(j.id)) { let why = lostWhyOf(keyById.get(j.id)); results.set(j.id, { id: j.id, ok: false, error: `worker 無結果(exit ${why !== null ? `${why}:評估此 job 之 worker 未寫出結果即結束` : sortBy(rs, 'i').map((r) => r.why).join(',')};log ${fdGiven})` }) } }
         done = true
     }
     finally {
@@ -390,8 +399,8 @@ export let runJobs = async (jobs, opt = {}) => {
             let others = liveMarkersOf(fd)
             if (others.length) { return { removed: false, why: `同 tag 另有 ${others.length} 個進行中之呼叫(由最後提交者清)` } }
             let log = null
-            if (O.logDir) {
-                try { log = archiveLogs(fd, O.tag, O.logDir, `pid ${process.pid};job ${jobs.length};worker ${spawned}`) }
+            if (fdLog) {
+                try { archiveLogs(fd, O.tag, fdLog, `pid ${process.pid};job ${jobs.length};worker ${spawned}`); log = path.join(O.logDir, logNameOf(O.tag)) }
                 catch (e) { return { removed: false, why: `worker 日誌歸檔失敗(保留工作夾):${e.message}` } }
             }
             let removed = rmDirRetry(fd)
@@ -399,7 +408,7 @@ export let runJobs = async (jobs, opt = {}) => {
         })
         return committed
     }
-    return { results, exits: sortBy(rs, 'i').map((r) => r.code), nWorkers: spawned, fd, commit }
+    return { results, exits: sortBy(rs, 'i').map((r) => r.code), nWorkers: spawned, fd: fdGiven, commit }
 }
 
 export default runJobs

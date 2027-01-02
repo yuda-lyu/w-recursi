@@ -24,6 +24,7 @@ import isestr from 'wsemi/src/isestr.mjs'
 import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
 import isstr from 'wsemi/src/isstr.mjs'
+import strOneline from 'wsemi/src/strOneline.mjs'
 
 
 //發現樹之儲存(多 session 併行安全:所有「讀 → 改 → 整檔重寫」皆在跨程序鎖內)
@@ -356,7 +357,7 @@ export let makeStore = ({ paths, domain = {}, claims = {} }) => {
             let now = nowIso()
             let tag = round !== null && round !== undefined ? `r${String(round).padStart(3, '0')} ` : ''
             let noteOf = (r, s) => { let prev = r.note === undefined || r.note === null ? '' : (isstr(r.note) ? r.note : JSON.stringify(r.note)); return prev ? `${prev};${s}` : s }
-            let brief = (s) => String(s || '').replace(/\s+/g, ' ').slice(0, 160)
+            let brief = (s) => strOneline(String(s || ''), 160) //逾 160 者截斷並補 '...', 不切開代理對
             let changed = false
             for (let r of rows) {
                 let o = by.get(r.specHash)

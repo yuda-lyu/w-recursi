@@ -5,6 +5,7 @@ import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import isPlainObj from 'wsemi/src/isPlainObj.mjs'
+import strOneline from 'wsemi/src/strOneline.mjs'
 
 
 //各 CLI 之統一參數解析(w-recursi 通用件;2026-09-26)
@@ -190,7 +191,7 @@ export let parseCli = (argv, spec, { exit = true } = {}) => {
     catch (e) {
         //INVALID_OPTION_VALUE 之訊息只含已定義之選項名(缺值 / 旗標帶值), 併成一行照列;其餘之訊息會帶給入之旗標名 ⇒ 不列
         let msg = e.code === 'ERR_PARSE_ARGS_UNKNOWN_OPTION' ? `第 ${ordOfUnknown(args, options, at)} 個引數為未知參數(可用:${[...keysOf(spec, modeKey), 'args-file', 'help'].map((k) => `--${k}`).join(' ')})`
-            : e.code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' ? `參數值錯:${e.message.replace(/\s*\n\s*/g, ' ')}`
+            : e.code === 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE' ? `參數值錯:${strOneline(e.message)}`
                 : `參數錯(${e.code || 'error'})`
         return fail(msg)
     }

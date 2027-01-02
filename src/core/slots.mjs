@@ -2,6 +2,7 @@ import fs from 'fs'
 import path from 'path'
 import { sleepMs } from './lock.mjs'
 import { pidAlive, readOwner, newToken, ownerLine, ownedBy, waitNote } from './proc.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 
@@ -134,6 +135,9 @@ let reclaimSlot = (fd, j) => {
     rmQuiet(grave)
     return true
 }
+//handle → 取得當時之槽位夾(絕對路徑):取得與釋放之間呼叫端可能切換工作目錄, 相對之 h.fd 於釋放時會指到另一處(本槽不釋放、或刪掉另一處之槽;規則帳本 REC-28);
+//  h.fd 維持所給之字串。複製或經 JSON 還原之 handle 不在表內 ⇒ 依其 fd
+let absOfHandle = new WeakMap()
 //單一槽位:取得 ⇒ handle { i, fd, token };被占 ⇒ null(占用者已死則順手回收, 下一輪可取)
 let takeSlot = (dir, i) => {
     let fd = path.join(dir, `s${i}`)
@@ -144,7 +148,7 @@ let takeSlot = (dir, i) => {
     try { fs.writeFileSync(path.join(tmp, 'owner'), ownerLine(token)) }
     catch (e) { rmQuiet(tmp); throw e }
     for (let k = 0; ; k++) {
-        try { fs.renameSync(tmp, fd); return { i, fd, token } }
+        try { fs.renameSync(tmp, fd); let h = { i, fd, token }; absOfHandle.set(h, fsGetAbsPath(fd)); return h }
         catch (e) {
             let taken = fs.existsSync(fd)
             let transient = TRANSIENT.includes(e.code)
@@ -238,9 +242,9 @@ export let tryAcquireSlots = (dir, opt = {}) => {
 }
 //釋放:只刪自己的槽(owner token 相符;無 token 之舊 handle 以 pid 比對);先移走再刪(retire)
 /**
- * 釋放槽位:只刪自己的槽(owner token 相符;無 token 之舊 handle 以 pid 比對),先移走再刪
+ * 釋放槽位:只刪自己的槽(owner token 相符;無 token 之舊 handle 以 pid 比對),先移走再刪;槽位夾以相對路徑取得者,釋放的是取得當時之槽(其間切換工作目錄不影響)
  *
- * @param {Array} handles 輸入 acquireSlots 或 tryAcquireSlots 之回傳
+ * @param {Array} handles 輸入 acquireSlots 或 tryAcquireSlots 之回傳(須為原物件;複製者依其 fd 解析)
  * @returns {undefined} 無回傳
  * @example
  * import fs from 'fs'
@@ -256,9 +260,10 @@ export let tryAcquireSlots = (dir, opt = {}) => {
  */
 export let releaseSlots = (handles) => {
     for (let h of handles || []) {
-        let o = readOwner(h.fd)
+        let fd = absOfHandle.get(h) ?? h.fd
+        let o = readOwner(fd)
         if (o && !ownedBy(o, h.token)) { waitNote(`槽位 ${h.fd} 已非本程序持有(現持有者 pid ${o.pid}), 不刪`); continue }
-        retire(h.fd)
+        retire(fd)
     }
 }
 /**

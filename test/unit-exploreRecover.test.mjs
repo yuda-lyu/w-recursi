@@ -341,7 +341,7 @@ describe('loop/explore:中途拋錯之後續、把關之輪號、判讀回 null'
 
     it('R10 釋放紀錄之內容:時刻為釋放當時, 原因取訊息之前 200 字;拋出值不是 Error 者取其文字', async () => {
         let i = 0
-        for (let [err, want] of [[new Error('m'.repeat(199) + 'xyz'), 'm'.repeat(199) + 'x'], ['只有文字', '只有文字'], [0, '0']]) {
+        for (let [err, want] of [[new Error('m'.repeat(199) + 'xyz'), 'm'.repeat(199) + 'x'], ['只有文字', '只有文字'], [0, '0'], [null, 'unknown error'], [Object.assign(Object.create(null), { a: 1 }), '{"a":1}']]) {
             let { rsi } = mk(`r10-note-${i++}`, { gates: { post: () => { throw err } } })
             let t0 = Date.now()
             await assert.rejects(rsi.explore(), (e) => Object.is(e, err))

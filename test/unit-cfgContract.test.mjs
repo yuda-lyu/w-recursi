@@ -50,4 +50,18 @@ describe('cfg 契約:已知鍵 CFG_KEYS、checkCfg、createRsi 開機即檢', ()
         }
         finally { console.warn = orig }
     })
+    it('CC04 runnerOpt():domain.evaluator 與 cfg.runner 之選項原樣轉入, 未給者取預設', () => {
+        //規則:runnerOpt() 即 runJobs 之選項 —— 領域評估器之 ctxOpt / protocol / meta / costOf / env 原樣轉入(未給 = {} / {} / null / null / null);
+        //  cfg.runner.keepDir 只有 false 才關(預設保留), reclaimDays 給了才帶
+        let mk = (name, evaluator, extra = {}) => createRsi({ root: path.join(t.dir, name), domain: toy.makeDomain({ evaluator }), ...extra })
+        let evaluate = async () => ({})
+        let meta = () => ({})
+        let costOf = () => 1
+        let given = { evaluate, ctxOpt: { n: 1 }, protocol: { p: 2 }, meta, costOf, env: { E: '1' } }
+        let a = mk('cc04a', given).runnerOpt()
+        assert.deepStrictEqual([a.ctxOpt, a.protocol, a.meta, a.costOf, a.env], [given.ctxOpt, given.protocol, meta, costOf, given.env])
+        assert.deepStrictEqual([a.keepDir, 'reclaimDays' in a], [true, false])
+        let b = mk('cc04b', { evaluate }, { runner: { keepDir: false, reclaimDays: 3 } }).runnerOpt()
+        assert.deepStrictEqual([b.ctxOpt, b.protocol, b.meta, b.costOf, b.env, b.keepDir, b.reclaimDays], [{}, {}, null, null, null, false, 3])
+    })
 })

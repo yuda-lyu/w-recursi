@@ -26,12 +26,14 @@ import { makeTmp, FD_TEST, FD_PACK } from './tools/tmpdir.mjs'
 //  RF08 F13 閒置之等候於 job 結束即喚醒(無尾段之空等)
 //  RF09 F9 plan.json 損毀 ⇒ 拋 RSI_ROUND_UNREADABLE(不開新輪;訊息不帶內容)
 //  RF09b plan.json 檔首帶 BOM ⇒ 照讀;讀檔失敗(非內容毀損)⇒ 錯誤仍帶 cause
+//  RF09c ENOENT 與 ENOTDIR ⇒ 視為檔不存在;其餘之碼 ⇒ 拋 RSI_ROUND_UNREADABLE
 //  RF10 F10 受理加派時領域鉤子拋錯 ⇒ 該筆記 admitError(不帶錯誤內容), explore 照常
 //  RF11 F14 addToRound 之 opt.round 非正整數 ⇒ RSI_BAD_ARG(訊息不回顯);十進位數字字串照其值
 //  RF12 F17 resumed.json 讀不到 ⇒ 接手前拋 RSI_ROUND_UNREADABLE(不認領、不覆寫)
 //  RF13 Q2 加派遵守本輪之 useArms(armsRestricted;臂已不在目錄 ⇒ armsUnavailable)
 //  RF14 Q2 加派遵守 childBlock(父在樹上者;父為 root 者不問;鉤子拋錯 ⇒ 不擋)
 //  RF15 加派之閘門與結果之欄(badRequest / invalidSpec / preGate / occupied / inPlan / excludeArm / accepted 之 item、addProto、origin;請求夾之暫存檔略過)
+//  RF15b 規格檢查拋出非 Error 之值 ⇒ 仍為 invalidSpec 並附其文字
 //  RF16 存活判定之邊界:無 pid ⇒ 已死;心跳逾 heartbeatStaleMs ⇒ 已死;心跳 pid 已死 ⇒ 已死;心跳新近且 pid 為紀錄者 ⇒ 存活
 //  RF17 cfg.resume 未設 ⇒ spawn 之 job 工作夾名逐字為 `${輪名}_${pid}`;啟用 ⇒ 輪名 + 8 碼亂碼(與 plan.json.resumable.tag 同);spawn + shouldPause ⇒ 警告一次(F11、F15)
 //  RF18 REC-11 推論:被殺之持有者所寫之生成請求標記, 續跑結束後仍標其 pid(已死 ⇒ markerStale 判失效;接受之行為)
@@ -304,6 +306,69 @@ describe('輪內續跑之修正(rs1089b:F1–F17、Q1–Q3)', function () {
         let e = errOf(() => r.resumableRound())
         assert.deepStrictEqual([e && e.code, e && e.cause && e.cause.code], ['RSI_ROUND_UNREADABLE', 'EISDIR'])
     })
+    it('RF09c 讀檔之失敗政策:ENOENT 與 ENOTDIR(上層是檔案)⇒ 視為檔不存在;其餘之碼 ⇒ RSI_ROUND_UNREADABLE 並帶 cause', async function () {
+        let { root, fpLog } = dirs('rf09c')
+        let { r } = await paused(root, fpLog)
+        let fpPlan = path.join(fdOf(root, 2), 'plan.json')
+        //上層是檔案者, Windows 得 ENOENT、其他平台得 ENOTDIR ⇒ 以替身對 plan.json 之讀取拋出各碼, 各平台得同一結果
+        let orig = fs.readFileSync
+        let got = (code) => {
+            let n = 0
+            fs.readFileSync = function (p, ...rest) {
+                if (path.resolve(String(p)) === path.resolve(fpPlan)) {
+                    n++
+                    throw Object.assign(new Error(`${code}: 替身`), { code })
+                }
+                return orig.call(fs, p, ...rest)
+            }
+            let v = null
+            try {
+                v = r.resumableRound()
+            }
+            catch (err) {
+                v = [err.code, err.cause && err.cause.code, err.message]
+            }
+            finally {
+                fs.readFileSync = orig
+            }
+            assert.ok(n > 0, '前提:讀過 plan.json')
+            return v
+        }
+        //檔不存在 ⇒ 無可接續之輪
+        for (let code of ['ENOENT', 'ENOTDIR']) {
+            assert.strictEqual(got(code), null, code)
+        }
+        //讀不到不等於無;訊息指名輪夾與檔名並附錯誤碼(不帶內容)
+        for (let code of ['EACCES', 'EBUSY', 'EISDIR']) {
+            assert.deepStrictEqual(got(code), ['RSI_ROUND_UNREADABLE', code, `輪內續跑:讀不到 r002/plan.json(${code})`])
+        }
+        //拋出物不帶錯誤碼者以 error 代之
+        assert.deepStrictEqual(got(undefined), ['RSI_ROUND_UNREADABLE', undefined, '輪內續跑:讀不到 r002/plan.json(error)'])
+
+        //列不出加派夾:同一政策, 訊息指名夾並附錯誤碼
+        let fdAdd = path.join(fdOf(root, 2), 'add')
+        let origList = fs.readdirSync
+        let listed = (code) => {
+            fs.readdirSync = function (p, ...rest) {
+                if (path.resolve(String(p)) === path.resolve(fdAdd)) {
+                    throw Object.assign(new Error('替身'), code === undefined ? {} : { code })
+                }
+                return origList.call(fs, p, ...rest)
+            }
+            try {
+                r.resumableRound()
+                return null
+            }
+            catch (err) {
+                return [err.code, err.message]
+            }
+            finally {
+                fs.readdirSync = origList
+            }
+        }
+        assert.deepStrictEqual(listed('EACCES'), ['RSI_ROUND_UNREADABLE', '輪內續跑:列不出 r002/add(EACCES)'])
+        assert.deepStrictEqual(listed(undefined), ['RSI_ROUND_UNREADABLE', '輪內續跑:列不出 r002/add(error)'])
+    })
 
     it('RF10 F10:受理加派時 gates.pre 拋錯 ⇒ 該筆記 admitError(不帶錯誤內容), 本輪照常;addToRound 同碼', async function () {
         let { root, fpLog } = dirs('rf10')
@@ -440,6 +505,18 @@ describe('輪內續跑之修正(rs1089b:F1–F17、Q1–Q3)', function () {
         assert.deepStrictEqual(ex.nodes.map((n) => n.id), [...ids, id3, ADD_ID], '節點 = 計畫項 + 受理者(依請求檔名之序)')
         let codes = (await import('../src/loop/resume.mjs')).ADD_CODES
         for (let f of fs.readdirSync(path.join(fdOf(root, 2), 'add')).filter((x) => x.endsWith('.result.json'))) { let x = readJ(path.join(fdOf(root, 2), 'add', f)); if (x.status === 'rejected') { assert.ok(codes.includes(x.code), `${f}:${x.code} 屬固定詞彙`) } }
+    })
+
+    it('RF15b 加派之規格檢查拋出非 Error 之值(null 原型物件)⇒ 仍以結果碼 invalidSpec 拒絕並附其文字, 不把該值拋給呼叫端', async function () {
+        let { root, fpLog } = dirs('rf15b')
+        let validateSpec = (spec) => {
+            if (spec.kind === 'point' && spec.x === -8) {
+                throw Object.assign(Object.create(null), { a: 1 })
+            }
+        }
+        let { r } = await paused(root, fpLog, { domain: { validateSpec } })
+        let e = errOf(() => r.addToRound({ spec: { kind: 'point', x: -8, y: 9 } }))
+        assert.deepStrictEqual([e && e.code, e && e.reason, e && e.why], ['RSI_ADD_REJECTED', 'invalidSpec', '{"a":1}'])
     })
 
     it('RF16 存活判定之邊界:無 pid ⇒ 已死;心跳逾 heartbeatStaleMs ⇒ 已死;心跳 pid 已死 ⇒ 已死', async function () {

@@ -1,6 +1,7 @@
 import fs from 'fs'
 import path from 'path'
 import delay from 'wsemi/src/delay.mjs'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import { pidAlive, ownerOfLine, readOwner, newToken, ownerLine, ownedBy, waitNote } from './proc.mjs'
 import { readerOf, strictPathOr, strictChildPath } from './optNum.mjs'
 
@@ -356,8 +357,10 @@ export let withLock = (fn, opt = {}) => {
         if (now - lastNote >= waitLogMs) { lastNote = now; let o = readOwner(fd); waitNote(`等待寫入鎖 ${name} 已 ${Math.round((now - t0) / 1000)} 秒(持有者 ${o ? `pid ${o.pid}` : '未知'}${busy !== 'EEXIST' ? `;建鎖夾回 ${busy}` : ''})`) }
         sleepMs(15 + Math.floor(Math.random() * 60))
     }
+    //釋放之目標於執行臨界區之前定案:fn 為呼叫端之函數, 其內切換了工作目錄亦釋放本次所持之鎖(規則帳本 REC-28)
+    let fdHeld = fsGetAbsPath(fd)
     try { return fn() }
-    finally { releaseLock(fd, token, name) }
+    finally { releaseLock(fdHeld, token, name) }
 }
 
 export default withLock

@@ -141,6 +141,26 @@ describe('eval/runner + loop/explore + tree/store:暫時性失敗不計入前緣
         assert.equal(_.keyBy(s2.listFrontier(), 'specHash').a.status, 'executed'); assert.equal(_.keyBy(s2.listFrontier(), 'specHash').b.status, 'rejectedByGate')
     })
 
+    //備註之原因:單行、至多 160 字(超過者留前 160 字並以 ... 標示), 截斷處不切開代理對(切開者寫檔後成為替代字元)
+    it('FT05b 前緣列之 note / transientNote:原因收為單行且至多 160 字, 截斷處不留半個代理對', () => {
+        let store = newStore('brief')
+        let cases = [
+            ['a\r\n  b\tc', 'a b c'],
+            ['x'.repeat(160), 'x'.repeat(160)],
+            ['x'.repeat(161), `${'x'.repeat(160)}...`],
+            [`${'x'.repeat(159)}😀尾`, `${'x'.repeat(159)}...`],
+            [null, ''], //原因為空值者為空字串, 不填代用字樣
+        ]
+        cases.forEach(([why, want], i) => {
+            store.pushFrontier([{ specHash: `n${i}`, spec: P(i, 1) }, { specHash: `t${i}`, spec: P(i, 2) }])
+            store.resolveFrontier([{ specHash: `n${i}`, status: 'error', why }, tr(`t${i}`, why)], { round: 1 })
+            let byH = _.keyBy(store.listFrontier(), 'specHash')
+            let got = [byH[`n${i}`].note, byH[`t${i}`].transientNote]
+            assert.ok(got.every((s) => s.isWellFormed()), `第 ${i} 例:不含半個代理對`)
+            assert.deepEqual(got.map((s) => s.slice(s.indexOf('#1:') + 3)), [want, want], `第 ${i} 例`)
+        })
+    })
+
     it('FT06 resolveFrontier 之 maxTransient(選配;預設不設上限):給了正整數 ⇒ transients 達上限即 blocked 且計入 blocked;transientNote 只留最近一次', () => {
         let store = newStore('cap')
         store.pushFrontier([{ specHash: 'a', spec: P(1, 1) }, { specHash: 'b', spec: P(2, 2) }, { specHash: 'c', spec: P(3, 3) }])

@@ -6,6 +6,7 @@ import round from 'lodash-es/round.js'
 import toPairs from 'lodash-es/toPairs.js'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import { loadSummaries } from './explore.mjs'
+import { hookErrText } from '../core/hookResult.mjs'
 import { slotsInUse } from '../core/slots.mjs'
 
 
@@ -62,7 +63,7 @@ export let makeStatus = (rsi) => async (opt = {}) => {
     //治理之收件匣(2026-11-14;search/governance.mjs;提案帳或擴充檔存在才列 ⇒ 未用治理者輸出與改前相同):待審之提案數與類別、擴充之筆數;檔損壞 ⇒ error 欄(不中斷 status)
     if (rsi.governance && rsi.governance.exists()) {
         try { let ib = rsi.governance.inbox(), ext = rsi.governance.extensions(); out.governance = { pending: ib.proposals.length, byKind: ib.byKind, extensions: ext.layers.length + ext.arms.length } }
-        catch (e) { out.governance = { error: String((e && e.message) || e).slice(0, 300) } }
+        catch (e) { out.governance = { error: hookErrText(e).slice(0, 300) } }
     }
     if (opt.print !== false) {
         console.log(`樹:${idx.length} 節點 ${JSON.stringify(byStatus)};階梯 ${JSON.stringify(ladders)};載體 ${JSON.stringify(carriers)};前緣 proposed ${fr.length}(${JSON.stringify(out.frontier.kinds)});認領中 ${claims.length};全域槽位使用 ${out.slotsInUse}/${rsi.budget.maxGlobalWorkers}`)

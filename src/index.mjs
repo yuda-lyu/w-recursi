@@ -14,6 +14,7 @@ import omitBy from 'lodash-es/omitBy.js'
 import pickBy from 'lodash-es/pickBy.js'
 import size from 'lodash-es/size.js'
 import toPairs from 'lodash-es/toPairs.js'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import setOwnKey from 'wsemi/src/setOwnKey.mjs'
 import { makePaths, ROUND_NAME_SRC, isRoundDir, roundNumOf, roundNameOf, listRoundDirs } from './core/paths.mjs'
 import { specHash, nodeIdOf, canonicalJson, sha, nowIso } from './core/canonical.mjs'
@@ -218,6 +219,8 @@ export let createRsi = (cfg = {}) => {
         ...(cfg.domain || {}),
     }
     let paths = makePaths(cfg.root, { tmp: cfg.tmpDir || null })
+    //建立當時之工作目錄:runner 之選項於每輪開跑時才組, 其相對路徑(evaluator.cwd、runner.logDir)依此定案, 與 paths(root、tmpDir)同一時點(規則帳本 REC-28)
+    let cwd0 = process.cwd()
     let store = makeStore({ paths, domain, claims: cfg.claims || {} })
     let view = makeView(store, domain)
     let registry = makeRegistry({ operators: domain.operators || [], validateSpec: domain.validateSpec, familyRank: domain.familyRank || {} })
@@ -347,10 +350,10 @@ export let createRsi = (cfg = {}) => {
         let rc = cfgRunner ?? {}
         return {
             mode: ev.mode || (ev.module ? 'spawn' : 'inProcess'), evaluatorModule: ev.module || null, evaluate: ev.evaluate || null, createContext: ev.createContext || null,
-            ctxOpt: ev.ctxOpt || {}, protocol: ev.protocol || {}, meta: ev.meta || null, costOf: ev.costOf || null, tmpDir: paths.tmp, cwd: ev.cwd || process.cwd(), env: ev.env || null,
+            ctxOpt: ev.ctxOpt || {}, protocol: ev.protocol || {}, meta: ev.meta || null, costOf: ev.costOf || null, tmpDir: paths.tmp, cwd: fsGetAbsPath(ev.cwd || cwd0, { cwd: cwd0 }), env: ev.env || null,
             slots: { dir: paths.slots, max: budget.maxGlobalWorkers, timeoutMs: get(cfg, 'slots.timeoutMs', 3600000) },
             //工作夾之清理(2026-09-29;cfg.runner, 未設 = 舊行為:保留)
-            keepDir: rc.keepDir !== false, logDir: strictPathOr(rc.logDir, null, 'cfg.runner.logDir'), ...(rc.reclaimDays !== undefined ? { reclaimDays: rc.reclaimDays } : {}),
+            keepDir: rc.keepDir !== false, logDir: fsGetAbsPath(strictPathOr(rc.logDir, null, 'cfg.runner.logDir'), { cwd: cwd0 }), ...(rc.reclaimDays !== undefined ? { reclaimDays: rc.reclaimDays } : {}),
         }
     }
     rsi.idOf = (spec) => nodeIdOf(spec, isFunction(domain.envHash) ? domain.envHash(spec) : '')

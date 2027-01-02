@@ -118,6 +118,11 @@ describe('eval/runner(spawn)之 worker 失敗:啟動失敗、評估中崩潰、�
         let r = await run('f5', jobs, { onTrace: (e) => { if (e.type === 'spawn') { seen.push(e.worker) } } })
         assert.deepEqual(jobs.map((j) => r.results.get(j.id).ok), [true, false, true, false, true])
         for (let k of ['j2', 'j4']) { assert.match(r.results.get(k).error, /^worker 無結果\(exit 3:評估此 job 之 worker 未寫出結果即結束;log /) }
+        //無結果之列帶該 job 之 id, 訊息末指名本次工作夾
+        for (let k of ['j2', 'j4']) {
+            assert.equal(r.results.get(k).id, k)
+            assert.ok(r.results.get(k).error.endsWith(`;log ${path.join(t.dir, 'jobs', 'f5')})`), r.results.get(k).error)
+        }
         assert.deepEqual([r.nWorkers, r.exits, seen], [3, [3, 3, 0], [0, 1, 2]])
         assert.ok(slotsFree('f5'), '補起者沿用同一格槽位, 結束後釋放')
     })
@@ -171,5 +176,11 @@ describe('eval/runner(spawn)之 worker 失敗:啟動失敗、評估中崩潰、�
         let norm = await run('f8c', [1, 2].map((x) => ({ id: `j${x}`, spec: { x } })), { evaluatorModule: fp2 })
         assert.deepEqual([norm.nWorkers, norm.exits], [1, [0]])
         assert.deepEqual(['j1', 'j2'].map((k) => norm.results.get(k).ok), [true, false])
+    })
+    it('F10 opt.env 併入 worker 之環境變數, 其餘沿用本程序者', async () => {
+        let fp = path.join(t.dir, 'env.mjs')
+        fs.writeFileSync(fp, 'export let evaluate = async () => ({ mine: process.env.W_F10, path: typeof (process.env.PATH ?? process.env.Path) === \'string\' })\n')
+        let r = await run('f10', [{ id: 'a', spec: {} }], { evaluatorModule: fp, env: { W_F10: 'x1' } })
+        assert.deepEqual(r.results.get('a').raw, { mine: 'x1', path: true })
     })
 })

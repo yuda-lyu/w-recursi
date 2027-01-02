@@ -15,9 +15,9 @@
 |---|---|---|
 | `rulebook.md`(本檔) | 總說明、本套件之鐵則、站點全集與判準之補充 | 〈本套件之鐵則〉、〈站點全集與判準之補充〉 |
 | `rulebook_store.md` | 跨程序鎖、原子寫、身分雜湊、輪號、認領、worker 槽位、寫域守門、輪內續跑與加派 | REC-01～REC-06、REC-13、REC-24 |
-| `rulebook_loop.md` | 領域介面與 cfg、策略視圖、做夢與單調接受、前緣結案、欠額生成、runner、臂目錄、產生端守門、提案與審定 | REC-07～REC-12、REC-15、REC-17、REC-21 |
+| `rulebook_loop.md` | 領域介面與 cfg、策略視圖、做夢與單調接受、前緣結案、欠額生成、runner、臂目錄、產生端守門、提案與審定、使用端函數之拋出物轉文字 | REC-07～REC-12、REC-15、REC-17、REC-21、REC-29 |
 | `rulebook_opts.md` | 命令列解析、數值與時限輸入、設定鍵之無效值處置(含變更紀錄)、自有鍵判定 | REC-14、REC-23、REC-25、REC-26 |
-| `rulebook_package.md` | 公開入口、發布面與去識別、深層路徑、起子行程、路徑是否在某夾內、Markdown 之共用函數 | REC-16、REC-18～REC-20、REC-22、REC-27 |
+| `rulebook_package.md` | 公開入口、發布面與去識別、深層路徑、起子行程、路徑是否在某夾內、Markdown 之共用函數、相對路徑於呼叫當時定案 | REC-16、REC-18～REC-20、REC-22、REC-27、REC-28 |
 
 ## 本套件之鐵則
 

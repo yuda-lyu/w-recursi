@@ -72,3 +72,12 @@
 - **盤點指令**:`git grep -n "rsi\.arms\b" -- src`(引擎各處一律經 `rsi.arms` 取用,不留組裝期之舊參照;`index.mjs` 內除組裝期之 `cfg.arms.use` 預驗一處外不得以區域變數 `arms` 取用);`git grep -nE "writeJson\(paths\.gov|writeFileAtomic\(paths\.gov" -- src`(治理之寫入站點皆在 `makeGovernance` 之 `withLock` 內)。
 - **刻意之取捨(主責判斷)**:停用沿用 `blocked`(不另立 `retired` 狀態);`note` 類留在引擎(主控單一收件匣),預設不計入把關;把關預設關閉;生成請求之底稿不加治理之提示(領域可經 `domain.generationText` 加);README §4 標題列不加 `governance`(標題本非全鍵清單,改標題會變錨點)。
 - **測試**:`unit-exploreRecover`(R4、R5 把關之輪號;R9 接手前之再比對)、`unit-governance`(GV01 ~ GV20;GV13 ~ GV17 為 #144 之 ⑪ ~ ⑬,GV16 為兩程序事件同步之同時審定,GV17 為共用落成名,GV18 ~ GV20 為 ⑭);匯出名快照 `unit-protocol`(含 `lenientIdsOf`、`lenientNamesOf`);未用者逐字不變另由既有之 `unit-arms`、`unit-explore`、`unit-auto`、`unit-genRequest`、`unit-genEmbed`(含快照)守,改動時另以改前改後對拍(同一玩具領域跑 auto / explore / 乾跑 / status,狀態根全部檔與輸出遮蔽時間後比對)佐證。
+
+### REC-29 使用端函數之拋出物轉文字只經 `core/hookResult.mjs`(2027-01-01)
+
+- **規則**:使用端之函數(評估器、`onResult`、領域鉤子、策略與策略檔、`maintenance`)可拋出任意值;於 `catch` 內取其文字一律用 `hookErrText`(訊息;wsemi `getErrorMessage`,取不到文字者為 `unknown error`)或 `errStackText`(`stack` 為非空字串者取之,否則同前者),不自寫「讀 `message` 否則 `String()`」。寫入紀錄檔之長度上限與取首行之處理不變,寫在呼叫站點。
+- **why**:自寫之式對無原型之物件、已撤銷之 Proxy、`message` 存取器拋錯者會在 `catch` 內再拋一次:`runJobs` 同程序模式整批中斷、worker 結束而補起、`explore` 整輪中斷,而原本只應記為該項失敗。
+- **站點全集**(2027-01-01,18 列):`eval/runner.mjs` 3(評估失敗列用 `errStackText`、`onResultError`、回收之 `kept`)、`eval/worker.mjs` 2(失敗列用 `errStackText`、日誌列)、`loop/explore.mjs` 3(釋放認領之備註、`validateSpec`、`excludeArm`)、`loop/generation.mjs` 1(`generationText`)、`loop/report.mjs` 3(治理二處、`reportExtra`)、`loop/resume.mjs` 1(加派之 `validateSpec`)、`loop/status.mjs` 1、`search/governance.mjs` 1(`errLine`)、`sim/dream.mjs` 2(策略檔載入、`maintenance`)、`sim/replay.mjs` 1(策略函數);判準皆「已套」。
+- **刻意不套**:拋出物必為 Error 者照讀 `message`——引擎自拋(`CliError`、`RSI_*`、選項檢查)、node 與 wsemi 之錯誤(參數解析、起子行程、刪檔、日誌歸檔)。`auto` 之鉤子失敗經 `hookFailureOf`(內用 `hookErrText`)。`RSI_ROUND_UNREADABLE` 等不帶使用端訊息之固定字樣不改。
+- **盤點指令**:`git grep -nE --untracked "^[^*]*(hookErrText|errStackText)\(" -- src ':!src/core/hookResult.mjs'`(18);自寫者 `git grep -nE --untracked "String\(\(?(e|err) && " -- src`(0;改前 17,含註解一列)。
+- **測試**:`unit-thrownText`(TT01 逐值表,TT02 ~ TT05 各站點之接線)、`unit-hookResult`(HR01)、`unit-exploreRecover`(R10 釋放紀錄之內容)、`unit-resumeFix`(RF15b)。

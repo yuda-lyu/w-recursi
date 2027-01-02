@@ -8,6 +8,7 @@ import size from 'lodash-es/size.js'
 import uniq from 'lodash-es/uniq.js'
 import { nowIso } from '../core/canonical.mjs'
 import { aliasShortOfDomain } from '../core/domainContract.mjs'
+import { hookErrText } from '../core/hookResult.mjs'
 import mdQuote from 'wsemi/src/mdQuote.mjs'
 import mdTable from 'wsemi/src/mdTable.mjs'
 import strOneline from 'wsemi/src/strOneline.mjs'
@@ -78,8 +79,8 @@ export let reportOf = (rsi, round, plan, nodes, rejected, extra = {}) => {
     //治理(2026-11-14;search/governance.mjs):有待審之提案才列(無提案帳 / 無待審 ⇒ 報告與改前逐字同);提案帳或擴充檔損壞 ⇒ 各列一行(不中斷報告;與 status 同)
     if (rsi.governance && rsi.governance.exists()) {
         let gp = [], perr = null, xerr = null
-        try { gp = rsi.governance.pending() } catch (e) { perr = String((e && e.message) || e).split('\n')[0].slice(0, 200) }
-        try { rsi.governance.extensions() } catch (e) { xerr = String((e && e.message) || e).split('\n')[0].slice(0, 200) }
+        try { gp = rsi.governance.pending() } catch (e) { perr = hookErrText(e).split('\n')[0].slice(0, 200) }
+        try { rsi.governance.extensions() } catch (e) { xerr = hookErrText(e).split('\n')[0].slice(0, 200) }
         if (perr) { L.push(`- 治理:提案帳無法讀取(${ol(perr)})`, '') }
         else if (gp.length) { L.push(`- 治理:待審之提案 ${gp.length} 筆(${gp.map((p) => ol(`${p.id} ${p.kind}`)).join('、')});主控審定後生效(提案帳 governance/PROPOSALS.md)`, '') }
         if (xerr) { L.push(`- 治理:擴充檔無法讀取(${ol(xerr)})`, '') }
@@ -106,7 +107,7 @@ export let reportOf = (rsi, round, plan, nodes, rejected, extra = {}) => {
         L.push('', `- 行為別名短路 ${extra.aliasShort}(本臂原料指紋與其父相同 ⇒ 略過${what}${hits.length ? `:${hits.map((x) => `${x.n.id.slice(0, 8)} ≡ ${ol(String(x.a.of ?? '?').slice(0, 8))}`).join('、')}` : ''})`)
     }
     if (extra.skipped && extra.skipped.length) { L.push('', '## 他 session 已認領而跳過', '', ...extra.skipped.map((r) => `- ${r.id} ${specOf(r.spec)}:${ol(r.why)}`)) }
-    if (isFunction(domain.reportExtra)) { try { L.push('', ...(domain.reportExtra(nodes, plan, { items: isArray(extra.items) ? extra.items : null, getNode: (id) => rsi.store.getNode(id) }) || [])) } catch (e) { L.push('', `(reportExtra 失敗:${ol(e.message)})`) } }
+    if (isFunction(domain.reportExtra)) { try { L.push('', ...(domain.reportExtra(nodes, plan, { items: isArray(extra.items) ? extra.items : null, getNode: (id) => rsi.store.getNode(id) }) || [])) } catch (e) { L.push('', `(reportExtra 失敗:${ol(hookErrText(e))})`) } }
     if (extra.dream) {
         L.push('', '## 做夢(策略重放打分)', '', ...extra.dream.rows.map((r) => (r.error ? `- ${ol(r.name)}:✗ ${ol(r.error)}` : `- ${ol(r.name)}:全樣本 J ${r.score.inSample.J}、留出均 ${r.score.heldOutMean}(切分 ${r.score.nCuts})、揭露 ${r.score.inSample.revealed}、未知 ${r.score.inSample.unknown}、回溯 ${r.score.targetsFound}/${r.score.nTargets}`)), extra.dream.decision ? `- 接受判定:${JSON.stringify(extra.dream.decision)}` : '')
         if (extra.dream.scoresSkipped) { L.push(`- 分數未寫入 scores.jsonl(${ol(extra.dream.scoresSkipped)})`) }

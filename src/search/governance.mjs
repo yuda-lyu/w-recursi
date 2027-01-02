@@ -12,8 +12,10 @@ import keys from 'lodash-es/keys.js'
 import mapValues from 'lodash-es/mapValues.js'
 import omit from 'lodash-es/omit.js'
 import omitBy from 'lodash-es/omitBy.js'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import strOneline from 'wsemi/src/strOneline.mjs'
+import { hookErrText } from '../core/hookResult.mjs'
 import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson, writeFileAtomic } from '../core/jsonl.mjs'
 import { nowIso } from '../core/canonical.mjs'
@@ -90,7 +92,7 @@ let realizeNamesOf = (realize) => (isArray(realize) ? realize : []).flatMap((r) 
 //純資料:JSON 往返後不變(不含函數、undefined、非有限數、Date 等)⇒ 寫入擴充檔者與本程序之目錄一致
 let isPureData = (x) => { try { return isEqual(JSON.parse(JSON.stringify(x)), x) } catch (e) { return false } }
 let str = (v) => (isString(v) && v.trim() ? v.trim() : null)
-let readJsonSafe = (fp) => { try { return readJson(fp, null) } catch (e) { return null } }
+let readJsonSafe = (fp) => get(fsReadJson(fp), 'success', null)
 let norm = (v) => String(v || '').replace(/\s+/g, '').toLowerCase()
 
 /**
@@ -452,8 +454,8 @@ export let makeGovernance = (rsi) => {
     }
     //寫提案帳(正本;失敗即拋);PROPOSALS.md 為衍生檔, 重產失敗不使呼叫失敗(回錯誤字串)
     let saveLedger = (led) => { assertWriteRoot(paths.govProposals, { what: 'governance(proposals.json)' }); writeJson(paths.govProposals, led) }
-    let renderMd = (led) => { try { writeFileAtomic(paths.govProposalsMd, renderProposals(led)); return null } catch (e) { return String((e && e.message) || e).split('\n')[0].slice(0, 300) } }
-    let errLine = (e) => String((e && e.message) || e).split('\n')[0].slice(0, 300)
+    let renderMd = (led) => { try { writeFileAtomic(paths.govProposalsMd, renderProposals(led)); return null } catch (e) { return errLine(e) } }
+    let errLine = (e) => hookErrText(e).split('\n')[0].slice(0, 300)
     let list = ({ status = null, kind = null } = {}) => ledger().items.filter((x) => (status === null || x.status === status) && (kind === null || x.kind === kind))
     let pending = () => list({ status: 'pending' })
     //同鍵:類別 + 臂 + 層 + 名稱(空白與大小寫不計);revise 另含修訂內容(同一臂之不同修訂為不同提案)

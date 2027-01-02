@@ -6,12 +6,15 @@ import isFunction from 'lodash-es/isFunction.js'
 import _round from 'lodash-es/round.js'
 import size from 'lodash-es/size.js'
 import some from 'lodash-es/some.js'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
+import fsReadJson from 'wsemi/src/fsReadJson.mjs'
 import getOptReader from 'wsemi/src/getOptReader.mjs'
 import iseint from 'wsemi/src/iseint.mjs'
 import isenum from 'wsemi/src/isenum.mjs'
 import mdGetSections from 'wsemi/src/mdGetSections.mjs'
 import strOneline from 'wsemi/src/strOneline.mjs'
 import { readerOf } from '../core/optNum.mjs'
+import { hookErrText } from '../core/hookResult.mjs'
 import { withLock } from '../core/lock.mjs'
 import { readJson, writeJson } from '../core/jsonl.mjs'
 import { nowIso } from '../core/canonical.mjs'
@@ -86,7 +89,7 @@ export const HEARTBEAT_STALE_MS = 2 * 3600000
  * @type {String}
  */
 export const PROC_STARTED_AT = new Date(Date.now() - Math.round(process.uptime() * 1000)).toISOString()
-let readJsonSafe = (fp) => { try { return readJson(fp, null) } catch (e) { return null } }
+let readJsonSafe = (fp) => get(fsReadJson(fp), 'success', null)
 //輪次心跳:start(fdRound, { ms }) → { stop(remove = false) };寫入失敗不拋(心跳只作判讀之輔助)
 /**
  * 起輪次心跳:立即寫一次本輪夾之 .alive.json = { pid, pidStartedAt, beatAt },其後每 ms 毫秒重寫(計時器 unref,不阻擋程序結束);寫入失敗不拋(心跳只作判讀之輔助)
@@ -110,14 +113,16 @@ let readJsonSafe = (fp) => { try { return readJson(fp, null) } catch (e) { retur
  */
 export let startHeartbeat = (fdRound, { ms = HEARTBEAT_MS } = {}) => {
     let fp = path.join(fdRound, HEARTBEAT_FILE)
-    let beat = () => { try { writeJson(fp, { pid: process.pid, pidStartedAt: PROC_STARTED_AT, beatAt: nowIso() }) } catch (e) {} }
+    //計時器與 stop 皆晚於呼叫 ⇒ 路徑於此定案(規則帳本 REC-28);回傳之 fp 仍為所給之字串接成
+    let fpAbs = fsGetAbsPath(fp)
+    let beat = () => { try { writeJson(fpAbs, { pid: process.pid, pidStartedAt: PROC_STARTED_AT, beatAt: nowIso() }) } catch (e) {} }
     beat()
     //排程第 951 項(K3 / K4):ms 為正之有效數字(數字或十進位數字字串)且不超過 2147483647(setInterval 之上限;超過時 Node 改以 1 毫秒觸發)才採用,用轉換值;
     //  其餘(Infinity、超界、負數、布林、空字串、0x10 等)改用預設;其後下限夾至 1000
     let everyMs = isenum(ms, { use: 'timer', gt: 0 }) ? Number(ms) : HEARTBEAT_MS
     let timer = setInterval(beat, Math.max(1000, everyMs))
     if (timer && timer.unref) { timer.unref() }
-    return { fp, stop: (remove = false) => { if (timer) { clearInterval(timer); timer = null } if (remove) { try { fs.rmSync(fp, { force: true }) } catch (e) {} } } }
+    return { fp, stop: (remove = false) => { if (timer) { clearInterval(timer); timer = null } if (remove) { try { fs.rmSync(fpAbs, { force: true }) } catch (e) {} } } }
 }
 /**
  * 讀輪夾之心跳;無或非 JSON ⇒ null
@@ -319,7 +324,7 @@ export let earlyEmbedOf = (domain, { debt, turning = null, plan = null, streak =
         base = requestBaseOf({ debt, turning, plan, streak, escalateRounds, armsHint })
         text = domain && isFunction(domain.generationText) ? domain.generationText({ debt, turning, plan, streak, base, fdRound, paths }) : base
     }
-    catch (e) { return { error: String((e && e.message) || e).slice(0, 200) } }
+    catch (e) { return { error: hookErrText(e).slice(0, 200) } }
     let must = requestMustOf(text)
     let domainMust = must !== requestMustOf(base)
     if (!escalate && !domainMust) { return null }

@@ -315,8 +315,9 @@ describe('loop/report:報告之表格列與清單列不被變動文字截斷', (
         let long = new Error(`${'帳'.repeat(201)}\n第二行`), two = new Error('首行\n第二行')
         assert.deepStrictEqual(mid(gov(bad(long), bad(long))), [`- 治理:提案帳無法讀取(${'帳'.repeat(200)})`, '', `- 治理:擴充檔無法讀取(${'帳'.repeat(200)})`, ''])
         assert.deepStrictEqual(mid(gov(bad(two), bad(two))), ['- 治理:提案帳無法讀取(首行)', '', '- 治理:擴充檔無法讀取(首行)', ''])
-        assert.deepStrictEqual(mid(gov(bad('字串'), bad(null))), ['- 治理:提案帳無法讀取(字串)', '', '- 治理:擴充檔無法讀取(null)', ''])
-        assert.deepStrictEqual(mid(gov(bad(null), bad('字串'))), ['- 治理:提案帳無法讀取(null)', '', '- 治理:擴充檔無法讀取(字串)', ''])
+        //拋出物取不到文字者為 unknown error(規則帳本 REC-29)
+        assert.deepStrictEqual(mid(gov(bad('字串'), bad(null))), ['- 治理:提案帳無法讀取(字串)', '', '- 治理:擴充檔無法讀取(unknown error)', ''])
+        assert.deepStrictEqual(mid(gov(bad(null), bad('字串'))), ['- 治理:提案帳無法讀取(unknown error)', '', '- 治理:擴充檔無法讀取(字串)', ''])
         let re = (how, n, e, v, g) => [`- 重計畫 2 次(認領衝突;${how}):實得 ${n} 臂(展開 ${e} / 新區域 ${v} / 全域 ${g});各次重計畫之策略備註見 plan.json 之 notesReplans`, '']
         let items = ['expand', 'expand', 'expand', 'novelty', 'novelty', 'global'].map((kindOf) => ({ kindOf }))
         assert.deepStrictEqual(mid({}, { replans: 2 }), re('新計畫之臂全收', 0, 0, 0, 0))

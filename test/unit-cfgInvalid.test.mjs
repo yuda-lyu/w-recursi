@@ -587,8 +587,14 @@ describe('設定鍵之無效值處置', function () {
         fs.writeFileSync(path.join(fdLock, 'owner'), `${dead} ${new Date().toISOString()} tok`)
         let intact = () => fs.existsSync(fp) && fs.readFileSync(path.join(fdLock, 'owner'), 'utf8').startsWith(`${dead} `)
         //拼錯 / 多出之鍵(原:讀不到 round / seen ⇒ 無條件刪)
-        let unknown = [{ Round: 'r076' }, { round: 'r001', Round: 'x' }, { roundName: 'r001' }, { Seen: marker }, { seen: marker, extra: 1 }, { round: undefined, rounds: 'r001' }, Object.assign(Object.create(null), { Round: 'r001' })]
-        for (let [i, v] of unknown.entries()) {
+        //  訊息指名第一個未宣告之鍵(限識別字形而不逾 32 字元;其餘只列可用之鍵, 不回顯所給)
+        let must = 'invalid opt: must only have keys round, seen'
+        let unknown = [
+            [{ Round: 'r076' }, ' (unknown key: Round)'], [{ round: 'r001', Round: 'x' }, ' (unknown key: Round)'], [{ roundName: 'r001' }, ' (unknown key: roundName)'], [{ Seen: marker }, ' (unknown key: Seen)'],
+            [{ seen: marker, extra: 1 }, ' (unknown key: extra)'], [{ round: undefined, rounds: 'r001' }, ' (unknown key: rounds)'], [Object.assign(Object.create(null), { Round: 'r001' }), ' (unknown key: Round)'],
+            [{ 'some/file.txt': 1 }, ''], [{ [`k${'x'.repeat(32)}`]: 1 }, ''],
+        ]
+        for (let [i, [v, tail]] of unknown.entries()) {
             for (let call of [() => rsi.clearGenRequest(v), () => clearGenRequest(rsi, v)]) {
                 let err = null
                 try {
@@ -598,7 +604,7 @@ describe('設定鍵之無效值處置', function () {
                     err = e
                 }
                 assert.ok(intact(), `#${i}:不得刪 / 改`)
-                assert.strictEqual(err && err.message, 'invalid opt: must only have keys round, seen', `#${i}`)
+                assert.strictEqual(err && err.message, `${must}${tail}`, `#${i}`)
             }
         }
         //白名單內之鍵而所選皆未給(原:{ round: undefined } / {} ⇒ 無條件刪)

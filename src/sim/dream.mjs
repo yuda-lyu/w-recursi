@@ -9,6 +9,7 @@ import max from 'lodash-es/max.js'
 import maxBy from 'lodash-es/maxBy.js'
 import pick from 'lodash-es/pick.js'
 import strOneline from 'wsemi/src/strOneline.mjs'
+import { hookErrText } from '../core/hookResult.mjs'
 import { withLock } from '../core/lock.mjs'
 import { appendJsonlNamed, appendLineNamed, readJsonl, writeFileAtomic } from '../core/jsonl.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
@@ -159,7 +160,7 @@ export let loadPolicyFile = async (fp, forbidden = []) => {
     catch (e) {
         let k = url.replace(/-\d+$/, '')
         policyFails.set(k, (policyFails.get(k) || 0) + 1)
-        return { fp, error: `載入失敗:${e.message}` }
+        return { fp, error: `載入失敗:${hookErrText(e)}` }
     }
 }
 
@@ -195,7 +196,7 @@ export let lastDreamAt = (paths) => { let rows = readJsonl(paths.scores, { skipB
 export let maintenanceOf = (cfg) => {
     if (!cfg || !isFunction(cfg.maintenance)) { return null }
     try { return cfg.maintenance() || null }
-    catch (e) { return `維護判定拋錯:${e.message}` }
+    catch (e) { return `維護判定拋錯:${hookErrText(e)}` }
 }
 
 /**

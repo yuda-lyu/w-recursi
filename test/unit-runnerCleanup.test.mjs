@@ -39,6 +39,8 @@ describe('eval/runner:工作夾之提交與回收(2026-09-29)', function () {
         assert.equal(r.commit(), c, '重複呼叫回同一結果')
         let log = fs.readFileSync(path.join(logDir, 'c1.log'), 'utf8')
         assert.match(log, /== c1 /); assert.match(log, /--- w0\.log ---/); assert.match(log, /worker ready/)
+        //規則:歸檔之首行記本次呼叫之程序、job 數與起過之 worker 數
+        assert.match(log, new RegExp(`^== c1 \\S+ pid ${process.pid};job 2;worker ${r.nWorkers} ==$`, 'm'))
         assert(!ls(path.join(t.dir, 'jobs')).some((f) => f.startsWith('.lock_')), '鎖已釋放')
     })
     it('keepDir false 而有失敗之 job ⇒ commit 不刪夾、撤標記', async function () {
@@ -121,6 +123,19 @@ describe('eval/runner:工作夾之提交與回收(2026-09-29)', function () {
             let d75 = mk(fd, 'd75', 7.5)
             assert.deepEqual(reclaimJobDirs(fd, opt).removed, ['d75'], `opt=${JSON.stringify(opt)}:預設 7 日`)
             assert(fs.existsSync(d65) && !fs.existsSync(d75))
+        }
+    })
+    it('keepDir false 而 reclaimDays 為 0 或負 ⇒ 不自動回收(逾期之他 tag 夾保留)', async function () {
+        this.timeout(60000)
+        for (let [i, reclaimDays] of [0, -1].entries()) {
+            let tmpDir = path.join(t.dir, `noreclaim${i}`)
+            let d = path.join(tmpDir, 'jobs', 'old')
+            fs.mkdirSync(d, { recursive: true })
+            let ts = new Date(Date.now() - 30 * 86400e3)
+            fs.writeFileSync(path.join(d, 'out_w5.jsonl'), '{}\n')
+            fs.utimesSync(path.join(d, 'out_w5.jsonl'), ts, ts)
+            await runJobs([{ id: 'a', spec: P(1, 1) }], { mode: 'spawn', evaluatorModule: TOY, workers: 1, tmpDir, tag: 'z', keepDir: false, reclaimDays })
+            assert(fs.existsSync(d), `reclaimDays ${reclaimDays}:逾期夾保留`)
         }
     })
     it('explore 於入樹後自動提交(cfg.runner.keepDir false ⇒ 夾刪、日誌歸檔);cfg.runner 未設 ⇒ 保留(舊行為)', async function () {

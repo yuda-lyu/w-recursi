@@ -1,7 +1,9 @@
 import fs from 'fs'
 import path from 'path'
 import { pathToFileURL } from 'url'
+import fsGetAbsPath from 'wsemi/src/fsGetAbsPath.mjs'
 import isfun from 'wsemi/src/isfun.mjs'
+import { hookErrText, errStackText } from '../core/hookResult.mjs'
 import { appendLineNamed, parseJsonText } from '../core/jsonl.mjs'
 
 
@@ -16,10 +18,11 @@ import { appendLineNamed, parseJsonText } from '../core/jsonl.mjs'
 let argv = process.argv.slice(2)
 let argOf = (k, d) => { let i = argv.indexOf(k); return i >= 0 ? argv[i + 1] : d }
 let modPath = argOf('--module', null)
-let fpJobs = argOf('--jobs', null)
-let fpQueue = argOf('--queue', null)
-let fdClaims = argOf('--claims', null)
-let fpOut = argOf('--out', null)
+//路徑於啟動當時定案(先於載入評估器模組與 createContext):模組切換了工作目錄, 亦不使佇列、認領夾、清單與 out 檔落到他處(規則帳本 REC-28)
+let fpJobs = fsGetAbsPath(argOf('--jobs', null))
+let fpQueue = fsGetAbsPath(argOf('--queue', null))
+let fdClaims = fsGetAbsPath(argOf('--claims', null))
+let fpOut = fsGetAbsPath(argOf('--out', null))
 if (!modPath || !fpOut || !(fpJobs || (fpQueue && fdClaims))) { throw new Error('用法: node worker.mjs --module <mjs> (--jobs <fp> | --queue <fp> --claims <dir>) --out <fp>') }
 //以 parseJsonText 解析:錯誤只列來源, 不含其內容(內容可能為密語而會進日誌);檔首之 BOM 略過
 let ctxOpt = parseJsonText(argOf('--ctx', '{}'), '--ctx')
@@ -44,14 +47,14 @@ let runOne = async (job) => {
     }
     catch (e) {
         //暫時性失敗(使用端 Gitea #157):評估器拋出之值帶 transient: true(嚴格比對;讀取拋錯 ⇒ 視為未帶)⇒ 失敗列另帶 transient: true(與 runner.mjs 之同程序模式同;其餘失敗不帶此鍵)
-        line = { id: job.id, key: job.key || null, ok: false, error: String(e && e.stack || e), ...(isTransient(e) ? { transient: true } : {}), ms: Date.now() - t }
-        console.log(`${job.id} ERROR ${String(e && e.message || e).slice(0, 200)}`)
+        line = { id: job.id, key: job.key || null, ok: false, error: errStackText(e), ...(isTransient(e) ? { transient: true } : {}), ms: Date.now() - t }
+        console.log(`${job.id} ERROR ${hookErrText(e).slice(0, 200)}`)
     }
     //續跑時 out 檔尾可能為前次中斷之半列:appendLineNamed 先補換行, 免本列與之黏成一列而兩者皆失(不經寫域守門:out 檔屬工作夾);寫不進 ⇒ 日誌指名 <tag>/out_w<i>.jsonl
     appendLineNamed(fpOut, JSON.stringify(line))
 }
 if (fpQueue) {
-    let queue = parseJsonText(fs.readFileSync(fpQueue, 'utf8'), fpQueue)
+    let queue = parseJsonText(fs.readFileSync(fpQueue, 'utf8'), argOf('--queue'))
     fs.mkdirSync(fdClaims, { recursive: true })
     console.log(`worker ready(佇列):${queue.length} jobs`)
     let nMine = 0
@@ -68,7 +71,7 @@ if (fpQueue) {
     console.log(`worker 佇列已空:本 worker 做 ${nMine} 個`)
 }
 else {
-    let jobs = parseJsonText(fs.readFileSync(fpJobs, 'utf8'), fpJobs)
+    let jobs = parseJsonText(fs.readFileSync(fpJobs, 'utf8'), argOf('--jobs'))
     console.log(`worker ready: ${jobs.length} jobs(已完成 ${jobs.filter((j) => j.key && done.has(j.key)).length})`)
     for (let job of jobs) {
         if (job.key && done.has(job.key)) { continue }

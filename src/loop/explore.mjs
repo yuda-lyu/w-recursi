@@ -17,6 +17,7 @@ import uniq from 'lodash-es/uniq.js'
 import uniqBy from 'lodash-es/uniqBy.js'
 import cloneData from 'wsemi/src/cloneData.mjs'
 import { specHash, nodeIdOf, nowIso } from '../core/canonical.mjs'
+import { hookErrText } from '../core/hookResult.mjs'
 import { readJson, writeJson } from '../core/jsonl.mjs'
 import { listRoundDirs, roundNumOf, roundNameOf } from '../core/paths.mjs'
 import { assertWriteRoot } from '../core/writeRoot.mjs'
@@ -302,7 +303,7 @@ let releaseClaims = (store, C, e) => {
     let ids = [...C.ids].filter((id) => !C.inTree.has(id))
     if (!ids.length) { return }
     let isDone = (id) => { let n = store.getNode(id); return !!n && n.round === C.round && [STATUS.EXECUTED, STATUS.ERROR, STATUS.REJECTED].includes(n.status) }
-    let notes = { stale: { was: STATUS.PLANNED, at: nowIso(), error: `${C.why || '輪次中途失敗'}:${String((e && e.message) || e).slice(0, 200)}` } }
+    let notes = { stale: { was: STATUS.PLANNED, at: nowIso(), error: `${C.why || '輪次中途失敗'}:${hookErrText(e).slice(0, 200)}` } }
     let release = (x) => store.setStatus(x, STATUS.STALE, { notes })
     let errs = [], rest = []
     let each = (list, fn) => { for (let id of list) { try { fn(id) } catch (e2) { errs.push(e2) } } }
@@ -442,13 +443,13 @@ let exploreOnce = async (rsi, opt, hbBox) => {
             let env = isFunction(domain.envHash) ? domain.envHash(it.spec) : ''
             let id = nodeIdOf(it.spec, env)
             try { if (isFunction(domain.validateSpec)) { domain.validateSpec(it.spec) } }
-            catch (e) { rejected.push({ ...it, id, why: e.message }); continue }
+            catch (e) { rejected.push({ ...it, id, why: hookErrText(e) }); continue }
             if (get(domain, 'gates.pre')) { let g = domain.gates.pre(it.spec, { view: viewObj }); if (g && g.ok === false) { rejected.push({ ...it, id, why: g.why || 'pre gate' }); continue } }
             let sh = it.specHash || specHash(it.spec)
             if (exArm) {
                 let x = null
                 try { x = domain.excludeArm(it.spec, { id, spec: it.spec, specHash: sh, parent: it.parentId || 'root', kindOf: it.kindOf, op: it.op || null, origin: armOriginOf(it), round, item: _pick(it, ['op', 'controlOf', 'kindOf', 'parentId', 'reason', 'origin']) }) }
-                catch (e) { exErr.push(`${String(id).slice(0, 8)}:${String((e && e.message) || e).slice(0, 120)}`) }
+                catch (e) { exErr.push(`${String(id).slice(0, 8)}:${hookErrText(e).slice(0, 120)}`) }
                 if (x && x.exclude === true) { rejected.push({ ...it, id, specHash: sh, why: x.why || 'excludeArm', excluded: true }); continue }
             }
             ok.push({ ...it, id, specHash: sh, envHash: env, policy: pol.meta })

@@ -4,7 +4,7 @@ import path from 'path'
 import _ from 'lodash-es'
 import { createRsi, specHash } from '../src/index.mjs'
 import { readJson, writeJson } from '../src/core/jsonl.mjs'
-import { markerStale, markerPidOf, clearGenRequest, readGenRequest, startHeartbeat, HEARTBEAT_FILE, PROC_STARTED_AT } from '../src/loop/generation.mjs'
+import { markerStale, markerPidOf, clearGenRequest, readGenRequest, startHeartbeat, readHeartbeat, HEARTBEAT_FILE, PROC_STARTED_AT } from '../src/loop/generation.mjs'
 import { ownerOfLine } from '../src/core/proc.mjs'
 import * as toy from './tools/toy.mjs'
 import { makeTmp } from './tools/tmpdir.mjs'
@@ -36,6 +36,17 @@ describe('loop/generation:生成請求標記之持有者、失效接手與清除
         assert(fs.existsSync(path.join(e2.fd, 'summary.json')))
         let hb = startHeartbeat(path.join(t.dir, 'fields'), { ms: 60000 })
         assert.equal(readJson(hb.fp).pid, process.pid); hb.stop(true); assert(!fs.existsSync(hb.fp), 'stop(true) 撤除心跳檔')
+    })
+    it('心跳:stop() 未給引數 ⇒ 停止而保留心跳檔;readHeartbeat 於無心跳檔、非 JSON、未給輪夾時回 null', () => {
+        let fd = path.join(t.dir, 'hb')
+        fs.mkdirSync(fd, { recursive: true })
+        assert.strictEqual(readHeartbeat(fd), null)
+        let hb = startHeartbeat(fd, { ms: 60000 })
+        hb.stop()
+        assert.strictEqual(readHeartbeat(fd).pid, process.pid)
+        fs.writeFileSync(hb.fp, '{bad')
+        assert.strictEqual(readHeartbeat(fd), null)
+        assert.strictEqual(readHeartbeat(null), null)
     })
     it('活標記(持有者存活)照舊吸收他輪欠額(全域一份)', async function () {
         this.timeout(60000)

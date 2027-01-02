@@ -8,7 +8,7 @@
 //   (wsemi 之引用限 getTrace〔觀察回調〕、iseint〔整數設定鍵與命令列 int 之判定〕、isPathInside〔cli --out 守門、寫域守門與 job tag 之路徑內判定〕、isFileName〔鎖名與節點 id 之單一檔名片段判定(core/optNum.strictChildPath)〕、
 //    isPidAlive〔行程存活判定〕、isenum〔數值設定鍵之有效數字判定〕、getOptReader〔決定刪除時機之鍵與其所屬 opt / cfg 節之嚴格讀取(core/optNum.readerOf)〕、isPlainObj〔--args-file 內容之一般物件判定〕、isestr、isstr、isfun、
 //    strOneline、mdTable、mdQuote、mdGetSections〔Markdown 之單行值、表格、引用區塊、切章(REC-27)〕、fsAppendLine 與 chkFsResult〔附加一列(core/jsonl.appendLine;REC-02)〕、
-//    fsDeleteFolderSafe〔工作夾刪除〕、fsIsFile〔cli --config 之檔之有無〕、fsIsSameFile〔進入點判定(core/cli.isMainModule)〕、fsReadJson〔--args-file 之讀取〕、genID 與 execProcessList 等單一實作;排程第 951 項)
+//    fsDeleteFolderSafe〔工作夾刪除〕、fsIsFile〔cli --config 之檔之有無〕、fsIsSameFile〔進入點判定(core/cli.isMainModule)〕、fsReadJson〔--args-file、續跑與心跳檔、冊子檔之讀取〕、fsGetAbsPath〔相對路徑於呼叫當時定案(REC-28)〕、getErrorMessage〔拋出物轉文字(core/hookResult;REC-29)〕、genErr〔帶 code 之錯誤物件(loop/resume)〕、genID 與 execProcessList 等單一實作)
 // ③ npm 打包清單(npm pack --dry-run):含 sgud/ 四份索引、test/tools/ 全部檔、聚合入口、README、LICENSE、package.json;不含 CLAUDE*.md、tmp、test/_tmp、node_modules
 // ④ 範例 g.mjs 離線可直接執行(不連網),輸出與檔末 // => 逐行相符,README 之 Example 含 g.mjs 全文
 // ⑤ JSDoc:src/ 每個匯出皆有 JSDoc;函式另有 @param(有參數者)、@returns(class 除外)、@example;全部 @example 實跑,輸出與 // => 逐行相符
@@ -146,7 +146,7 @@ describe('unit-package', function() {
     })
 
     describe('② 依賴對帳與按需引入', () => {
-        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 chkFsResult、cloneData、delay、execProcessList、fsAppendLine、fsDeleteFolderSafe、fsIsFile、fsIsSameFile、fsReadJson、genID、getOptReader、getTrace、isbol、isestr、iseint、isfun、isPathInside、isFileName、isPidAlive、isenum、isPlainObj、isstr、mdGetSections、mdQuote、mdTable、setOwnKey、strOneline、timeTZ2ms);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
+        it('src/ 之 npm 套件僅 lodash-es(單函數路徑,由 wsemi 之依賴帶入)與 wsemi(只 chkFsResult、cloneData、delay、execProcessList、fsAppendLine、fsDeleteFolderSafe、fsGetAbsPath、fsIsFile、fsIsSameFile、fsReadJson、genErr、genID、getErrorMessage、getOptReader、getTrace、isbol、isestr、iseint、isfun、isPathInside、isFileName、isPidAlive、isenum、isPlainObj、isstr、mdGetSections、mdQuote、mdTable、setOwnKey、strOneline、timeTZ2ms);dependencies 只宣告 wsemi、devDependencies 只宣告 w-package-tools;toolg/ 與 g.mjs 之 import 皆在宣告內', () => {
             let bare = bareOf(srcFiles())
             let pkgs = new Set([...bare.keys()].filter((s) => !isBuiltin(s)).map(pkgNameOf))
             //2026-11-14:wsemi 只用觀察回調之單一實作 wsemi/src/getTrace.mjs(計時器相關函數之制式;core/jsonl 之 writeFileAtomic)
@@ -163,7 +163,8 @@ describe('unit-package', function() {
             //  cli 之 --config 之檔是否存在用 fsIsFile(followLink)
             //2026-12-25:Markdown 之單行值、表格、引用區塊、切章用 strOneline、mdTable、mdQuote、mdGetSections(不自寫);附加一列用 fsAppendLine 與 chkFsResult(失敗之訊息固定而不含路徑)
             //2026-12-29:策略所見之視圖與規格之副本用 cloneData;布林選項之判定用 isbol;以外來鍵名寫入一般物件用 setOwnKey;帶時區時刻轉毫秒用 timeTZ2ms(皆不自寫)
-            let WSEMI = ['chkFsResult', 'cloneData', 'delay', 'execProcessList', 'fsAppendLine', 'fsDeleteFolderSafe', 'fsIsFile', 'fsIsSameFile', 'fsReadJson', 'genID', 'getOptReader', 'getTrace', 'isbol', 'iseint', 'isenum', 'isestr', 'isFileName', 'isfun', 'isPathInside', 'isPidAlive', 'isPlainObj', 'isstr', 'mdGetSections', 'mdQuote', 'mdTable', 'setOwnKey', 'strOneline', 'timeTZ2ms']
+            //2027-01-01:相對路徑於呼叫當時定案用 fsGetAbsPath(REC-28);拋出物轉文字用 getErrorMessage(REC-29);帶 code 之錯誤物件用 genErr(皆不自寫)
+            let WSEMI = ['chkFsResult', 'cloneData', 'delay', 'execProcessList', 'fsAppendLine', 'fsDeleteFolderSafe', 'fsGetAbsPath', 'fsIsFile', 'fsIsSameFile', 'fsReadJson', 'genErr', 'genID', 'getErrorMessage', 'getOptReader', 'getTrace', 'isbol', 'iseint', 'isenum', 'isestr', 'isFileName', 'isfun', 'isPathInside', 'isPidAlive', 'isPlainObj', 'isstr', 'mdGetSections', 'mdQuote', 'mdTable', 'setOwnKey', 'strOneline', 'timeTZ2ms']
             assert.deepStrictEqual([...pkgs].sort(), ['lodash-es', 'wsemi'], `src/ 只應引用 lodash-es 與 wsemi(${WSEMI.join('、')})`)
             assert.deepStrictEqual([...bare.keys()].filter((s) => pkgNameOf(s) === 'wsemi').sort(), WSEMI.map((f) => `wsemi/src/${f}.mjs`).sort(), `wsemi 只引用 ${WSEMI.join('、')}`)
             for (let f of WSEMI) { assert.doesNotThrow(() => import.meta.resolve(`wsemi/src/${f}.mjs`), f) }

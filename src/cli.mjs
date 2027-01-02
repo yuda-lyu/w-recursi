@@ -55,13 +55,17 @@ if (!V.config) { die('須 --config <cfg.mjs>') }
 if (MODE === 'evidence' && (!V.node || !V.ref)) { die('evidence 須 --node <id> --ref <..>') }
 if (MODE === 'invalidate' && (!V.ids || !V.why)) { die('invalidate 須 --ids a,b --why <..>') }
 if (MODE === 'decide' && (!V.id || !V.why || !!V.accept === !!V.reject)) { die('decide 須 --id <提案> --why <理由>,並於 --accept / --reject 擇一') }
+//命令列所給之路徑依執行當時之工作目錄定案, 先於載入設定檔(設定檔、beforeWrite 或領域模組可能切換工作目錄;規則帳本 REC-28)
+//  設定檔內之路徑(root、tmpDir、runner.logDir、evaluator.cwd)則依 createRsi 建立當時之工作目錄
+let fpConfig = path.resolve(V.config)
+let outFp = V.out ? path.resolve(V.out) : null
 //設定檔之有無先查:否則由 import() 拋出(離開碼 1、印完整路徑與堆疊)
-if (!fsIsFile(path.resolve(V.config), { followLink: true })) {
+if (!fsIsFile(fpConfig, { followLink: true })) {
     die('--config 之檔不存在')
 }
 const { createRsi } = await import('./index.mjs')
 const { checkExploreStart } = await import('./loop/explore.mjs')
-let cfg = (await import(pathToFileURL(path.resolve(V.config)).href)).default
+let cfg = (await import(pathToFileURL(fpConfig).href)).default
 //寫入類模式之前置守門(可選;設定物件之 beforeWrite(what), 如領域之維護旗標 —— 2026-09-26:原經本 CLI 可繞過領域之停工機制);乾跑 / 唯讀不經此
 //  做夢(無 --accept)不經此守門, 但於維護中(cfg.maintenance)不寫 scores.jsonl(2026-09-29)
 const WRITES = { init: true, rescore: true, explore: !V.dry, dream: !!V.accept, auto: !V.dry, turning: !!V.push, reclaim: true, evidence: true, invalidate: true, arms: !!V.out, proposals: !!V.out, decide: true }
@@ -70,7 +74,6 @@ let rsi = createRsi(cfg)
 //寫入使用者所給路徑之模式(--out:arms、proposals):不得指向狀態根之 governance 夾(提案帳正本與擴充檔由治理於鎖內寫;proposals 2026-11-14、arms 2026-11-30):字面路徑與實體位置(wsemi isPathInside 之 real:跟進 junction / 符號連結、dev / ino 身分比對)皆比對
 //  實體位置讀不到(懸空之符號連結或 junction、權限等)⇒ 無從判定, 拒(寫入會經連結建立於他處)
 //  判定先於任何寫入(含下列之狀態根初始化)⇒ 被拒 = 未執行任何動作
-let outFp = V.out ? path.resolve(V.out) : null
 if (outFp) {
     //p 為 d 本身或其下任一項(含以 .. 起首之名):以 path.relative 之結果接回 d 後交 wsemi isPathInside(嚴格版)判, 加同一路徑;含 NUL 者代換為佔位字元後依字面判定(isPathInside 對含 NUL 者回 false)
     //  接回之由:path.relative 把伺服器名為磁碟代號形之 UNC 視同本機磁碟路徑, 本守門照此拒收, 而 isPathInside 對根不同之兩路徑回 false

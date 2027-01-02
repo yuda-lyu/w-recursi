@@ -7,7 +7,7 @@ import { makeTmp } from './tools/tmpdir.mjs'
 
 
 //鉤子失敗之結果形(2026-10-09;原於 loop/auto.mjs 與領域之尾段續跑各手寫一份)
-//  HR01 hookFailureOf(err) 之形 = { failed: true, errors: [訊息], lines: ['## 領域鉤子失敗', '', '- 訊息'] };非 Error 之拋出物以字串化;協定入口與 index 轉出同一實作
+//  HR01 hookFailureOf(err) 之形 = { failed: true, errors: [訊息], lines: ['## 領域鉤子失敗', '', '- 訊息'] };非 Error 之拋出物轉為文字(取不到者為 unknown error);協定入口與 index 轉出同一實作
 //  HR02 auto 之鉤子拋錯 ⇒ 結果之 hook 欄 = hookFailureOf(該錯)(同一來源)、報告含其節
 //  HR03 訊息含換行 ⇒ 報告列仍為一列(REC-27);errors 保留原訊息
 describe('core/hookResult:鉤子失敗之結果形', function () {
@@ -22,7 +22,8 @@ describe('core/hookResult:鉤子失敗之結果形', function () {
         assert.deepEqual(H.hookFailureOf(new Error('爆')), { failed: true, errors: ['爆'], lines: ['## 領域鉤子失敗', '', '- 爆'] })
         assert.deepEqual(H.hookFailureOf('字串').errors, ['字串'])
         assert.deepEqual(H.hookFailureOf({ message: '物件' }).errors, ['物件'])
-        assert.deepEqual(H.hookFailureOf(null).errors, ['null'])
+        //取不到文字者為 unknown error(REC-29;逐值表見 unit-thrownText)
+        assert.deepEqual(H.hookFailureOf(null), { failed: true, errors: ['unknown error'], lines: ['## 領域鉤子失敗', '', '- unknown error'] })
         let P = await import('../src/protocol.mjs'), I = await import('../src/index.mjs')
         assert.equal(P.hookFailureOf, H.hookFailureOf); assert.equal(I.hookFailureOf, H.hookFailureOf)
     })
